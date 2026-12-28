@@ -140,7 +140,7 @@ export function AdminLoginGate({
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
               {configured
-                ? 'Autenticación verificada en el servidor. En producción corre en admin.utechs.com.ar detrás de Cloudflare Access y 2FA.'
+                ? 'Autenticación verificada en el servidor. En producción corre en admin.tousapp.com.ar detrás de Cloudflare Access y 2FA.'
                 : 'Todavía no existe una clave configurada en este entorno. Creá tu clave de administrador por única vez (se guarda con hash scrypt en el servidor).'}
             </p>
           </div>

@@ -1,6 +1,6 @@
-# tousapp — `utechs.com.ar`
+# tousapp — `tousapp.com.ar`
 
-Aplicación de mensajería, comercios locales, turnos y servicios para Argentina, con panel de administración externo (`admin.utechs.com.ar` / `#admin`) y backend local Express + Vite listo para migrar a producción.
+Aplicación de mensajería, comercios locales, turnos y servicios para Argentina, con panel de administración externo (`admin.tousapp.com.ar` / `#admin`) y backend local Express + Vite listo para migrar a producción.
 
 ## Funcionamiento en local
 
@@ -43,16 +43,16 @@ Esto levanta:
 - `postgres`: PostgreSQL 16 + PostGIS 3.4 con `db/schema.sql` inicializado automáticamente
 - `redis`: Redis 7 con persistencia AOF
 
-## Checklist de pase a producción (`utechs.com.ar`)
+## Checklist de pase a producción (`tousapp.com.ar`)
 
 1. **DNS y TLS**:
-   - Apuntá `utechs.com.ar` y `*.utechs.com.ar` (o wildcard para slugs si usás subdominios) al balanceador / reverse proxy con HTTPS obligatorio.
-   - Apuntá `admin.utechs.com.ar` con reglas de acceso adicionales (por ejemplo Cloudflare Access / Zero Trust o IP allowlist).
+   - Apuntá `tousapp.com.ar` y `*.tousapp.com.ar` (o wildcard para slugs si usás subdominios) al balanceador / reverse proxy con HTTPS obligatorio.
+   - Apuntá `admin.tousapp.com.ar` con reglas de acceso adicionales (por ejemplo Cloudflare Access / Zero Trust o IP allowlist).
 2. **Variables de entorno (Secrets del proveedor)**:
    - `NODE_ENV=production`
-   - `APP_URL=https://utechs.com.ar`
-   - `APP_DOMAIN=utechs.com.ar`
-   - `ADMIN_DOMAIN=admin.utechs.com.ar`
+   - `APP_URL=https://tousapp.com.ar`
+   - `APP_DOMAIN=tousapp.com.ar`
+   - `ADMIN_DOMAIN=admin.tousapp.com.ar`
    - `ADMIN_EMAIL=rydermichel@gmail.com`
    - `ADMIN_PASSCODE=<clave larga aleatoria>`
    - `SESSION_SECRET=<hex aleatorio de 32+ bytes>`

@@ -330,7 +330,7 @@ export function AuthScreen({
             </div>
             <div className="flex items-start gap-2.5">
               <Link2 className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>Cada comercio y sucursal tiene su enlace único <span className="font-mono">utechs.com.ar/slug</span>.</span>
+              <span>Cada comercio y sucursal tiene su enlace único <span className="font-mono">tousapp.com.ar/slug</span>.</span>
             </div>
           </div>
         </div>
@@ -617,7 +617,7 @@ export function AuthScreen({
                             </span>
                             <div className="flex items-center rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] focus-within:border-[#5B3DF5] overflow-hidden">
                               <span className="pl-3 pr-1 text-xs font-mono text-[#6B6782] dark:text-[#9D98B5] shrink-0">
-                                utechs.com.ar/
+                                tousapp.com.ar/
                               </span>
                               <input
                                 type="text"
@@ -643,7 +643,7 @@ export function AuthScreen({
                               {slugValidation.valid ? (
                                 <>
                                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                                  Slug disponible: utechs.com.ar/{slugValidation.slug}
+                                  Slug disponible: tousapp.com.ar/{slugValidation.slug}
                                 </>
                               ) : (
                                 <>

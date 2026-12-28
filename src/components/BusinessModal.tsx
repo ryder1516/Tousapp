@@ -61,6 +61,7 @@ export function BusinessModal({
     'catalogo' | 'servicios' | 'turnos' | 'sucursales' | 'resenas'
   >('catalogo');
   const [selectedSizes, setSelectedSizes] = useState<Record<string, string>>({});
+  const [activePhotoIndex, setActivePhotoIndex] = useState<Record<string, number>>({});
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState('');
   const [reviewAttributes, setReviewAttributes] = useState<string[]>(['Puntualidad']);
@@ -68,7 +69,7 @@ export function BusinessModal({
   const [copiedSlug, setCopiedSlug] = useState(false);
   const [beforeMode, setBeforeMode] = useState<'despues' | 'antes'>('despues');
 
-  const businessUrl = `utechs.com.ar/${business.slug}`;
+  const businessUrl = `tousapp.com.ar/${business.slug}`;
 
   const copyBusinessLink = () => {
     navigator.clipboard?.writeText(`https://${businessUrl}`).catch(() => {});
@@ -371,52 +372,105 @@ export function BusinessModal({
 
               {business.products.map((prod) => {
                 const chosenSize = selectedSizes[prod.id] || prod.sizes?.[0];
+                const gallery =
+                  prod.images && prod.images.length > 0
+                    ? prod.images
+                    : prod.image
+                      ? [prod.image]
+                      : [];
+                const currentPhotoIdx = Math.min(
+                  activePhotoIndex[prod.id] ?? 0,
+                  Math.max(0, gallery.length - 1),
+                );
                 return (
                   <div
                     key={prod.id}
                     className="p-4 rounded-2xl bg-[#FAF9FD] dark:bg-[#191726] border border-[#ECEAF4] dark:border-[#262338] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                   >
-                    <div className="space-y-1.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-2">
-                        <h4 className="font-display font-bold text-sm sm:text-base text-[#141320] dark:text-white">
-                          {prod.name}
-                        </h4>
-                        <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
-                          {prod.category} · {prod.stock} disp.
-                        </span>
-                        {prod.featured && (
-                          <span className="text-[11px] font-semibold text-[#D91A5B] dark:text-[#FB7185]">
-                            · Publicidad{prod.featuredDays ? ` (${prod.featuredDays}d)` : ''}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs sm:text-sm text-[#5A5670] dark:text-[#B4AFCB] leading-relaxed">
-                        {prod.description}
-                      </p>
-
-                      {prod.sizes && prod.sizes.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                          <span className="text-[11px] text-[#6B6782] dark:text-[#9D98B5] mr-1">
-                            Opción / talle:
-                          </span>
-                          {prod.sizes.map((sz) => (
-                            <button
-                              key={sz}
-                              type="button"
-                              onClick={() =>
-                                setSelectedSizes((prev) => ({ ...prev, [prod.id]: sz }))
-                              }
-                              className={`min-h-[30px] px-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
-                                chosenSize === sz
-                                  ? 'bg-[#5B3DF5] text-white'
-                                  : 'bg-white dark:bg-[#232036] text-[#45415E] dark:text-[#CFCBE0] border border-[#E2DFEE] dark:border-[#322E4A]'
-                              }`}
-                            >
-                              {sz}
-                            </button>
-                          ))}
+                    <div className="flex flex-col sm:flex-row gap-3.5 min-w-0 flex-1">
+                      {gallery.length > 0 && (
+                        <div className="space-y-1.5 shrink-0 sm:w-28">
+                          <div className="relative aspect-square w-full max-w-[160px] sm:max-w-none rounded-xl overflow-hidden border border-[#E2DFEE] dark:border-[#2C2842] bg-[#ECEAF5] dark:bg-[#1F1D2E]">
+                            <SafeImage
+                              src={gallery[currentPhotoIdx]}
+                              alt={prod.name}
+                              className="w-full h-full object-cover"
+                            />
+                            {gallery.length > 1 && (
+                              <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded-md bg-black/70 text-[10px] font-semibold text-white tabular-nums">
+                                {currentPhotoIdx + 1}/{gallery.length}
+                              </span>
+                            )}
+                          </div>
+                          {gallery.length > 1 && (
+                            <div className="flex items-center gap-1 overflow-x-auto">
+                              {gallery.map((imgUrl, idx) => (
+                                <button
+                                  key={`${prod.id}-img-${idx}`}
+                                  type="button"
+                                  onClick={() =>
+                                    setActivePhotoIndex((prev) => ({ ...prev, [prod.id]: idx }))
+                                  }
+                                  className={`w-7 h-7 rounded-lg overflow-hidden shrink-0 border cursor-pointer ${
+                                    idx === currentPhotoIdx
+                                      ? 'border-[#5B3DF5] ring-1 ring-[#5B3DF5]'
+                                      : 'border-transparent opacity-70 hover:opacity-100'
+                                  }`}
+                                >
+                                  <img
+                                    src={imgUrl}
+                                    alt={`${prod.name} foto ${idx + 1}`}
+                                    className="w-full h-full object-cover"
+                                  />
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
+
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2">
+                          <h4 className="font-display font-bold text-sm sm:text-base text-[#141320] dark:text-white">
+                            {prod.name}
+                          </h4>
+                          <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                            {prod.category} · {prod.stock} disp.
+                          </span>
+                          {prod.featured && (
+                            <span className="text-[11px] font-semibold text-[#D91A5B] dark:text-[#FB7185]">
+                              · Publicidad{prod.featuredDays ? ` (${prod.featuredDays}d)` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs sm:text-sm text-[#5A5670] dark:text-[#B4AFCB] leading-relaxed">
+                          {prod.description}
+                        </p>
+
+                        {prod.sizes && prod.sizes.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <span className="text-[11px] text-[#6B6782] dark:text-[#9D98B5] mr-1">
+                              Opción / talle:
+                            </span>
+                            {prod.sizes.map((sz) => (
+                              <button
+                                key={sz}
+                                type="button"
+                                onClick={() =>
+                                  setSelectedSizes((prev) => ({ ...prev, [prod.id]: sz }))
+                                }
+                                className={`min-h-[30px] px-2.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                                  chosenSize === sz
+                                    ? 'bg-[#5B3DF5] text-white'
+                                    : 'bg-white dark:bg-[#232036] text-[#45415E] dark:text-[#CFCBE0] border border-[#E2DFEE] dark:border-[#322E4A]'
+                                }`}
+                              >
+                                {sz}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0">

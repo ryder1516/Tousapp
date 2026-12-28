@@ -804,7 +804,7 @@ export function AdminDashboard({
                                       {b.name}
                                     </p>
                                     <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate">
-                                      utechs.com.ar/{b.slug}
+                                      tousapp.com.ar/{b.slug}
                                     </p>
                                   </div>
                                 </div>
@@ -1606,7 +1606,7 @@ export function AdminDashboard({
                     {inspectBusiness.name}
                   </h2>
                   <p className="text-xs text-slate-500 dark:text-slate-400 font-mono truncate">
-                    utechs.com.ar/{inspectBusiness.slug}
+                    tousapp.com.ar/{inspectBusiness.slug}
                   </p>
                 </div>
                 <button

@@ -32,7 +32,7 @@ Qué hace automáticamente:
   1. Dejá corriendo `iniciar-tousapp.bat` (o `./iniciar-tousapp.sh`).
   2. Instalá `cloudflared` (en Windows: `winget install --id Cloudflare.cloudflared`; en Mac: `brew install cloudflared`).
   3. Ejecutá `publicar-internet.bat` (o `./publicar-internet.sh`).
-  4. Te devuelve una URL `https://....trycloudflare.com` lista para compartir con comercios de prueba (también podés conectarle tu dominio `utechs.com.ar` en Cloudflare).
+  4. Te devuelve una URL `https://....trycloudflare.com` lista para compartir con comercios de prueba (también podés conectarle tu dominio `tousapp.com.ar` en Cloudflare).
 
 > **Tip de seguridad:** si vas a publicar tu PC a internet, definí primero `ADMIN_PASSCODE` en `.env` con una clave larga antes de abrir el túnel.
 

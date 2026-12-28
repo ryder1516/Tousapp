@@ -21,10 +21,14 @@ import {
   Sun,
   Upload,
   Wrench,
+  X,
+  ImagePlus,
 } from 'lucide-react';
 import { AutoReplyConfig, Business, FeaturedTarget, SecurityNotice } from '../types';
 import { QrCodeSvg } from './QrCodeSvg';
 import { PWAInstallButton } from './PWAInstallButton';
+import { BulkProductRow, parseBulkProducts } from '../utils/productImport';
+import { compressImageFiles } from '../utils/imageResize';
 import {
   CSV_TEMPLATE_CONTENT,
   FEATURED_PRICING,
@@ -43,7 +47,21 @@ interface SettingsViewProps {
   securityNotices: SecurityNotice[];
   onOpenAuth: () => void;
   onUpdateProductPrice: (businessId: string, productId: string, newPrice: number) => void;
-  onImportCsvProducts: (businessId: string, rows: { name: string; description: string; price: number; stock: number; category: string; sizes?: string[] }[]) => void;
+  onAddProduct: (
+    businessId: string,
+    product: {
+      name: string;
+      description: string;
+      price: number;
+      stock: number;
+      category: string;
+      sizes?: string[];
+      image?: string;
+      images?: string[];
+    },
+  ) => void;
+  onUpdateProductImages: (businessId: string, productId: string, images: string[]) => void;
+  onImportCsvProducts: (businessId: string, rows: BulkProductRow[]) => void;
   onUpdatePaymentAlias: (businessId: string, methodId: string, newAlias: string, newQrLabel: string) => void;
   onRequestPlan: (planName: string) => void;
   onSubmitVerification: () => void;
@@ -70,6 +88,8 @@ export function SettingsView({
   securityNotices,
   onOpenAuth,
   onUpdateProductPrice,
+  onAddProduct,
+  onUpdateProductImages,
   onImportCsvProducts,
   onUpdatePaymentAlias,
   onRequestPlan,
@@ -90,8 +110,108 @@ export function SettingsView({
     'productos' | 'respuestas' | 'cobros' | 'planes' | 'verificacion' | 'arquitectura'
   >('productos');
 
-  // CSV preview
+  // CSV / Bulk import modal state
   const [csvFeedback, setCsvFeedback] = useState('');
+  const [showBulkModal, setShowBulkModal] = useState(false);
+  const [bulkText, setBulkText] = useState('');
+  const [bulkFileName, setBulkFileName] = useState('');
+
+  // Quick new product form
+  const [showAddProduct, setShowAddProduct] = useState(false);
+  const [newProdName, setNewProdName] = useState('');
+  const [newProdDesc, setNewProdDesc] = useState('');
+  const [newProdPrice, setNewProdPrice] = useState('12000');
+  const [newProdStock, setNewProdStock] = useState('10');
+  const [newProdCategory, setNewProdCategory] = useState('General');
+  const [newProdSizes, setNewProdSizes] = useState('');
+  const [newProdImages, setNewProdImages] = useState<string[]>([]);
+  const [isCompressingPhotos, setIsCompressingPhotos] = useState(false);
+  const [editingGalleryProductId, setEditingGalleryProductId] = useState<string | null>(null);
+  const MAX_PRODUCT_PHOTOS = 8;
+
+  const bulkPreview = parseBulkProducts(bulkText);
+  const editingGalleryProduct = editingGalleryProductId
+    ? myBusiness.products.find((p) => p.id === editingGalleryProductId) ?? null
+    : null;
+
+  const handleAddProductSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newProdName.trim()) return;
+    const sizes = newProdSizes
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    onAddProduct(myBusiness.id, {
+      name: newProdName.trim(),
+      description: newProdDesc.trim() || 'Producto disponible para consultar o pedir.',
+      price: Math.max(0, Number(newProdPrice) || 0),
+      stock: Math.max(0, Number(newProdStock) || 0),
+      category: newProdCategory.trim() || 'General',
+      sizes: sizes.length > 0 ? sizes : undefined,
+      image: newProdImages[0],
+      images: newProdImages.length > 0 ? newProdImages : undefined,
+    });
+    setCsvFeedback(
+      newProdImages.length > 1
+        ? `Se agregó "${newProdName.trim()}" con ${newProdImages.length} fotos.`
+        : `Se agregó "${newProdName.trim()}" al catálogo.`,
+    );
+    setNewProdName('');
+    setNewProdDesc('');
+    setNewProdPrice('12000');
+    setNewProdStock('10');
+    setNewProdSizes('');
+    setNewProdImages([]);
+    setShowAddProduct(false);
+  };
+
+  const handleProductPhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const remaining = Math.max(0, MAX_PRODUCT_PHOTOS - newProdImages.length);
+    if (remaining === 0) {
+      e.target.value = '';
+      return;
+    }
+    setIsCompressingPhotos(true);
+    try {
+      const compressed = await compressImageFiles(files, remaining);
+      if (compressed.length > 0) {
+        setNewProdImages((prev) => [...prev, ...compressed].slice(0, MAX_PRODUCT_PHOTOS));
+      }
+    } finally {
+      setIsCompressingPhotos(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleExistingProductPhotosAdd = async (
+    productId: string,
+    currentImages: string[],
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    const remaining = Math.max(0, MAX_PRODUCT_PHOTOS - currentImages.length);
+    if (remaining === 0) {
+      e.target.value = '';
+      return;
+    }
+    setIsCompressingPhotos(true);
+    try {
+      const compressed = await compressImageFiles(files, remaining);
+      if (compressed.length > 0) {
+        onUpdateProductImages(
+          myBusiness.id,
+          productId,
+          [...currentImages, ...compressed].slice(0, MAX_PRODUCT_PHOTOS),
+        );
+      }
+    } finally {
+      setIsCompressingPhotos(false);
+      e.target.value = '';
+    }
+  };
 
   // Quick new service form
   const [showAddService, setShowAddService] = useState(false);
@@ -153,35 +273,24 @@ export function SettingsView({
     const reader = new FileReader();
     reader.onload = () => {
       const text = String(reader.result || '');
-      const lines = text
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-      const dataLines = lines.slice(1);
-      const parsed = dataLines
-        .map((line) => {
-          const [name, description, priceStr, stockStr, category, sizesStr] = line.split(',');
-          if (!name) return null;
-          return {
-            name: name.trim(),
-            description: (description || 'Cargado desde plantilla CSV').trim(),
-            price: Number(priceStr) || 0,
-            stock: Number(stockStr) || 0,
-            category: (category || 'General').trim(),
-            sizes: sizesStr ? sizesStr.split('|').map((s) => s.trim()).filter(Boolean) : undefined,
-          };
-        })
-        .filter((r): r is NonNullable<typeof r> => r !== null);
-
-      if (parsed.length > 0) {
-        onImportCsvProducts(myBusiness.id, parsed);
-        setCsvFeedback(`Se importaron ${parsed.length} producto(s) desde ${file.name}.`);
-      } else {
-        setCsvFeedback('El archivo no tenía filas válidas debajo del encabezado.');
-      }
+      setBulkFileName(file.name);
+      setBulkText(text);
+      setShowBulkModal(true);
     };
-    reader.readAsText(file);
+    reader.readAsText(file, 'utf-8');
     e.target.value = '';
+  };
+
+  const handleConfirmBulkImport = () => {
+    if (bulkPreview.rows.length === 0) return;
+    onImportCsvProducts(myBusiness.id, bulkPreview.rows);
+    const sourceLabel = bulkFileName ? ` desde ${bulkFileName}` : ' desde texto pegado';
+    setCsvFeedback(
+      `Se importaron ${bulkPreview.rows.length} producto(s)${sourceLabel}.`,
+    );
+    setBulkText('');
+    setBulkFileName('');
+    setShowBulkModal(false);
   };
 
   const handleConfirmReauth = () => {
@@ -305,12 +414,12 @@ export function SettingsView({
           </p>
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <span className="font-mono text-xs px-3 py-2 rounded-xl bg-[#F4F3FA] dark:bg-[#1C1A2A] text-[#5B3DF5] dark:text-[#C4B5FD]">
-              utechs.com.ar/{myBusiness.slug}
+              tousapp.com.ar/{myBusiness.slug}
             </span>
             <button
               type="button"
               onClick={() => {
-                navigator.clipboard?.writeText(`https://utechs.com.ar/${myBusiness.slug}`).catch(() => {});
+                navigator.clipboard?.writeText(`https://tousapp.com.ar/${myBusiness.slug}`).catch(() => {});
                 setCopiedLink(true);
                 setTimeout(() => setCopiedLink(false), 1600);
               }}
@@ -328,7 +437,7 @@ export function SettingsView({
             </button>
           </div>
         </div>
-        <QrCodeSvg seed={`utechs.com.ar/${myBusiness.slug}`} size={102} />
+        <QrCodeSvg seed={`tousapp.com.ar/${myBusiness.slug}`} size={102} />
       </section>
 
       {/* Business panel navigation */}
@@ -420,24 +529,365 @@ export function SettingsView({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  onClick={() => setShowAddProduct((v) => !v)}
+                  className="min-h-[40px] px-3.5 rounded-xl tous-btn-pink text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  Cargar producto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBulkModal(true)}
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#F2EFFD] dark:bg-[#251E44] text-[#5B3DF5] dark:text-[#C4B5FD] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  Carga masiva
+                </button>
+                <button
+                  type="button"
                   onClick={handleDownloadTemplate}
-                  className="min-h-[40px] px-3.5 rounded-xl bg-[#F2F1F8] dark:bg-[#1F1D2E] text-xs font-semibold text-[#3B3752] dark:text-[#D5D1E6] inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[40px] px-3.5 rounded-xl bg-[#F2F1F8] dark:bg-[#1F1D2E] text-xs font-semibold text-[#3B3752] dark:text-[#D5D1E6] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" aria-hidden="true" />
                   Plantilla CSV
                 </button>
-                <label className="min-h-[40px] px-3.5 rounded-xl tous-btn-pink text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-                  Subir CSV
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={handleUploadCsv}
-                    className="sr-only"
-                  />
-                </label>
               </div>
             </div>
+
+            {showAddProduct && (
+              <form
+                onSubmit={handleAddProductSubmit}
+                className="p-4 rounded-2xl bg-[#FAF9FD] dark:bg-[#191726] border border-[#E2DFEE] dark:border-[#2B2742] space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-display font-bold text-sm text-[#141320] dark:text-white">
+                    Nuevo producto
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setShowAddProduct(false)}
+                    aria-label="Cerrar formulario"
+                    className="p-1 rounded-lg text-[#6B6782] hover:bg-[#ECEAF5] dark:hover:bg-[#242038] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                      Nombre del producto *
+                    </span>
+                    <input
+                      type="text"
+                      required
+                      value={newProdName}
+                      onChange={(e) => setNewProdName(e.target.value)}
+                      placeholder="Ej. Café de especialidad 250g"
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#12111C] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">Categoría</span>
+                    <input
+                      type="text"
+                      value={newProdCategory}
+                      onChange={(e) => setNewProdCategory(e.target.value)}
+                      placeholder="Ej. Café, Indumentaria, Deco"
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#12111C] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                    />
+                  </label>
+                </div>
+                <label className="block space-y-1">
+                  <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">Descripción breve</span>
+                  <input
+                    type="text"
+                    value={newProdDesc}
+                    onChange={(e) => setNewProdDesc(e.target.value)}
+                    placeholder="Detalles, origen o presentación"
+                    className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#12111C] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                  />
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <label className="space-y-1">
+                    <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">Precio ARS</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={100}
+                      required
+                      value={newProdPrice}
+                      onChange={(e) => setNewProdPrice(e.target.value)}
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#12111C] border border-[#E2DFEE] dark:border-[#2C2842] text-sm font-mono tabular-nums outline-none focus:border-[#5B3DF5]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">Stock</span>
+                    <input
+                      type="number"
+                      min={0}
+                      required
+                      value={newProdStock}
+                      onChange={(e) => setNewProdStock(e.target.value)}
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#12111C] border border-[#E2DFEE] dark:border-[#2C2842] text-sm font-mono tabular-nums outline-none focus:border-[#5B3DF5]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                      Talles / variantes (opcional)
+                    </span>
+                    <input
+                      type="text"
+                      value={newProdSizes}
+                      onChange={(e) => setNewProdSizes(e.target.value)}
+                      placeholder="Ej. S, M, L"
+                      className="w-full min-h-[40px] px-3 rounded-xl bg-white dark:bg-[#12111C] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                    />
+                  </label>
+                </div>
+                <div className="space-y-2.5 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                      Fotos del producto ({newProdImages.length}/{MAX_PRODUCT_PHOTOS}) · La primera es la portada
+                    </span>
+                    {newProdImages.length < MAX_PRODUCT_PHOTOS && (
+                      <label className="min-h-[36px] px-3 rounded-xl bg-white dark:bg-[#12111C] border border-[#E2DFEE] dark:border-[#2C2842] text-xs font-semibold text-[#45415E] dark:text-[#CFCBE0] inline-flex items-center gap-1.5 cursor-pointer">
+                        <ImagePlus className="w-4 h-4 text-[#5B3DF5]" aria-hidden="true" />
+                        {isCompressingPhotos
+                          ? 'Optimizando fotos...'
+                          : newProdImages.length > 0
+                            ? 'Agregar más fotos'
+                            : 'Cargar una o varias fotos'}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          multiple
+                          onChange={handleProductPhotoChange}
+                          className="sr-only"
+                        />
+                      </label>
+                    )}
+                  </div>
+
+                  {newProdImages.length > 0 && (
+                    <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                      {newProdImages.map((src, idx) => (
+                        <div
+                          key={`${idx}-${src.slice(-16)}`}
+                          className={`relative aspect-square rounded-xl overflow-hidden border ${
+                            idx === 0
+                              ? 'border-[#5B3DF5] ring-2 ring-[#5B3DF5]/30'
+                              : 'border-[#E2DFEE] dark:border-[#2C2842]'
+                          }`}
+                        >
+                          <img
+                            src={src}
+                            alt={`Foto ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewProdImages((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label={`Quitar foto ${idx + 1}`}
+                            className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                          {idx === 0 ? (
+                            <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded-md bg-[#5B3DF5] text-white text-[10px] font-semibold">
+                              Portada
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setNewProdImages((prev) => {
+                                  const next = [...prev];
+                                  const [picked] = next.splice(idx, 1);
+                                  return [picked, ...next];
+                                })
+                              }
+                              className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-medium cursor-pointer"
+                            >
+                              Portada
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowAddProduct(false)}
+                      className="min-h-[38px] px-3.5 rounded-xl bg-[#F2F1F8] dark:bg-[#1F1D2E] text-xs font-semibold cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={isCompressingPhotos}
+                      className="min-h-[38px] px-4 rounded-xl tous-btn-pink text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      Guardar producto
+                    </button>
+                  </div>
+                </div>
+              </form>
+            )}
+
+            {showBulkModal && (
+              <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+                <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto tous-scroll rounded-2xl bg-white dark:bg-[#141320] border border-[#E6E4F0] dark:border-[#262338] p-5 sm:p-6 shadow-2xl space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <h3 className="font-display text-lg font-bold text-[#141320] dark:text-white inline-flex items-center gap-2">
+                        <FileSpreadsheet className="w-5 h-5 text-[#5B3DF5] dark:text-[#C4B5FD]" aria-hidden="true" />
+                        Carga masiva de productos
+                      </h3>
+                      <p className="text-xs text-[#6B6782] dark:text-[#9D98B5] mt-0.5">
+                        Subí un archivo CSV o pegá filas directo desde Excel o Google Sheets. Columnas:{' '}
+                        <span className="font-mono">Nombre, Descripción, Precio, Stock, Categoría, Talles</span>.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowBulkModal(false)}
+                      aria-label="Cerrar carga masiva"
+                      className="p-1.5 rounded-lg text-[#6B6782] hover:bg-[#F2F1F8] dark:hover:bg-[#1F1D2E] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="min-h-[40px] px-3.5 rounded-xl tous-btn-pink text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                      Elegir archivo CSV
+                      <input
+                        type="file"
+                        accept=".csv,.tsv,.txt,text/csv"
+                        onChange={handleUploadCsv}
+                        className="sr-only"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleDownloadTemplate}
+                      className="min-h-[40px] px-3.5 rounded-xl bg-[#F2F1F8] dark:bg-[#1F1D2E] text-xs font-semibold text-[#3B3752] dark:text-[#D5D1E6] inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      Descargar plantilla CSV
+                    </button>
+                    {bulkFileName && (
+                      <span className="text-xs text-[#5B3DF5] dark:text-[#C4B5FD] font-medium">
+                        Archivo: {bulkFileName}
+                      </span>
+                    )}
+                  </div>
+
+                  <label className="block space-y-1.5">
+                    <span className="text-xs font-semibold text-[#45415E] dark:text-[#CFCBE0]">
+                      O pegá tus filas acá (se detectan comas, punto y coma o tabuladores):
+                    </span>
+                    <textarea
+                      rows={5}
+                      value={bulkText}
+                      onChange={(e) => {
+                        setBulkText(e.target.value);
+                        if (bulkFileName) setBulkFileName('');
+                      }}
+                      placeholder={'Buzo Oversize, Algodón peinado, 38900, 12, Indumentaria, S|M|L\nCafé Colombia 250g, Tueste medio, 16500, 25, Café,'}
+                      className="w-full p-3 rounded-xl bg-[#FAF9FD] dark:bg-[#191726] border border-[#E2DFEE] dark:border-[#2B2742] text-xs font-mono leading-relaxed outline-none focus:border-[#5B3DF5]"
+                    />
+                  </label>
+
+                  {bulkText.trim() && (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[#141320] dark:text-white">
+                          Vista previa: {bulkPreview.rows.length} producto(s) listos
+                        </span>
+                        <span className="text-[#6B6782] dark:text-[#9D98B5]">
+                          Separador detectado: {bulkPreview.delimiterLabel}
+                        </span>
+                      </div>
+
+                      {bulkPreview.rows.length > 0 && (
+                        <div className="max-h-48 overflow-auto rounded-xl border border-[#ECEAF4] dark:border-[#262338]">
+                          <table className="w-full text-left text-xs">
+                            <thead className="bg-[#F4F3FA] dark:bg-[#1C1A2A] text-[#5A5670] dark:text-[#B4AFCB] sticky top-0">
+                              <tr>
+                                <th className="py-2 px-3 font-semibold">Nombre</th>
+                                <th className="py-2 px-3 font-semibold">Categoría</th>
+                                <th className="py-2 px-3 font-semibold text-right">Precio</th>
+                                <th className="py-2 px-3 font-semibold text-right">Stock</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#F0EEF7] dark:divide-[#211E32]">
+                              {bulkPreview.rows.slice(0, 25).map((r, idx) => (
+                                <tr key={`${r.name}-${idx}`}>
+                                  <td className="py-2 px-3 font-medium text-[#141320] dark:text-white">
+                                    {r.name}
+                                    {r.sizes?.length ? (
+                                      <span className="text-[11px] text-[#6B6782] dark:text-[#9D98B5]">
+                                        {' '}({r.sizes.join('/')})
+                                      </span>
+                                    ) : null}
+                                  </td>
+                                  <td className="py-2 px-3 text-[#6B6782] dark:text-[#9D98B5]">
+                                    {r.category}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                    {formatARS(r.price)}
+                                  </td>
+                                  <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                    {r.stock}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {bulkPreview.skipped.length > 0 && (
+                        <div className="p-3 rounded-xl bg-[#FFF7ED] dark:bg-[#2A1D12] border border-[#FED7AA] dark:border-[#5B3A1E] text-xs text-[#9A3412] dark:text-[#FDBA74] space-y-1">
+                          <p className="font-semibold">
+                            Se omitieron {bulkPreview.skipped.length} fila(s):
+                          </p>
+                          {bulkPreview.skipped.slice(0, 3).map((err) => (
+                            <p key={err.line}>
+                              Línea {err.line}: {err.reason}
+                            </p>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#F0EEF7] dark:border-[#211E32]">
+                    <button
+                      type="button"
+                      onClick={() => setShowBulkModal(false)}
+                      className="min-h-[40px] px-4 rounded-xl bg-[#F2F1F8] dark:bg-[#1F1D2E] text-xs font-semibold cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkPreview.rows.length === 0}
+                      onClick={handleConfirmBulkImport}
+                      className="min-h-[40px] px-4 rounded-xl tous-btn-pink text-xs font-semibold cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                    >
+                      Importar {bulkPreview.rows.length > 0 ? `${bulkPreview.rows.length} producto(s)` : 'productos'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {csvFeedback && (
               <div className="p-3 rounded-xl bg-[#EDE9FE] dark:bg-[#231D42] text-xs text-[#4C32C2] dark:text-[#D0C4FF] flex items-center gap-2">
@@ -447,64 +897,221 @@ export function SettingsView({
             )}
 
             <div className="divide-y divide-[#F0EEF7] dark:divide-[#211E32]">
-              {myBusiness.products.map((p) => (
-                <div
-                  key={p.id}
-                  className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-x-2">
-                      <p className="text-sm font-semibold text-[#141320] dark:text-white">
-                        {p.name}
-                      </p>
-                      {p.featured && (
-                        <span className="text-[11px] font-semibold text-[#D91A5B] dark:text-[#FB7185]">
-                          · Publicidad{p.featuredDays ? ` (${p.featuredDays}d)` : ''}
+              {myBusiness.products.map((p) => {
+                const productGallery =
+                  p.images && p.images.length > 0 ? p.images : p.image ? [p.image] : [];
+                return (
+                  <div
+                    key={p.id}
+                    className="py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      {productGallery.length > 0 ? (
+                        <button
+                          type="button"
+                          onClick={() => setEditingGalleryProductId(p.id)}
+                          className="relative w-12 h-12 rounded-xl overflow-hidden border border-[#E2DFEE] dark:border-[#2C2842] shrink-0 cursor-pointer"
+                          title="Administrar fotos"
+                        >
+                          <img
+                            src={productGallery[0]}
+                            alt={p.name}
+                            className="w-full h-full object-cover"
+                          />
+                          {productGallery.length > 1 && (
+                            <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/70 text-[10px] font-semibold text-white tabular-nums">
+                              {productGallery.length}
+                            </span>
+                          )}
+                        </button>
+                      ) : null}
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-x-2">
+                          <p className="text-sm font-semibold text-[#141320] dark:text-white">
+                            {p.name}
+                          </p>
+                          {p.featured && (
+                            <span className="text-[11px] font-semibold text-[#D91A5B] dark:text-[#FB7185]">
+                              · Publicidad{p.featuredDays ? ` (${p.featuredDays}d)` : ''}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                          {p.category} · Stock {p.stock}
+                          {p.sizes?.length ? ` · Talles: ${p.sizes.join(', ')}` : ''}
+                          {productGallery.length > 0
+                            ? ` · ${productGallery.length} foto${productGallery.length === 1 ? '' : 's'}`
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setEditingGalleryProductId(p.id)}
+                        className="min-h-[38px] px-3 rounded-xl bg-[#F4F3FA] dark:bg-[#1E1C2E] text-xs font-semibold text-[#45415E] dark:text-[#CFCBE0] hover:bg-[#ECEAF7] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5 text-[#5B3DF5] dark:text-[#C4B5FD]" aria-hidden="true" />
+                        Fotos{productGallery.length > 0 ? ` (${productGallery.length})` : ''}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenPromote({
+                            scope: 'producto',
+                            businessId: myBusiness.id,
+                            itemId: p.id,
+                            label: p.name,
+                          })
+                        }
+                        className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                          p.featured
+                            ? 'bg-[#FCE7F3] dark:bg-[#3A1628] text-[#BE144C] dark:text-[#F9A8D4]'
+                            : 'bg-[#F4F3FA] dark:bg-[#1E1C2E] text-[#45415E] dark:text-[#CFCBE0] hover:bg-[#ECEAF7]'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                        {p.featured ? 'Destacado' : 'Destacar'}
+                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">ARS</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={100}
+                          value={p.price}
+                          onChange={(e) =>
+                            onUpdateProductPrice(myBusiness.id, p.id, Number(e.target.value) || 0)
+                          }
+                          className="w-28 min-h-[38px] px-3 rounded-xl bg-[#F4F3FA] dark:bg-[#1C1A2A] border border-[#E2DFEE] dark:border-[#2C2842] text-sm font-mono text-right tabular-nums outline-none focus:border-[#5B3DF5]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {editingGalleryProduct && (() => {
+              const currentImages =
+                editingGalleryProduct.images && editingGalleryProduct.images.length > 0
+                  ? editingGalleryProduct.images
+                  : editingGalleryProduct.image
+                    ? [editingGalleryProduct.image]
+                    : [];
+              return (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4">
+                  <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-[#141320] border border-[#E6E4F0] dark:border-[#262338] p-5 shadow-2xl space-y-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <h3 className="font-display text-base font-bold text-[#141320] dark:text-white">
+                          Fotos de {editingGalleryProduct.name}
+                        </h3>
+                        <p className="text-xs text-[#6B6782] dark:text-[#9D98B5] mt-0.5">
+                          Cargá hasta {MAX_PRODUCT_PHOTOS} fotos. Podés elegir cuál va como portada.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEditingGalleryProductId(null)}
+                        aria-label="Cerrar fotos"
+                        className="p-1.5 rounded-lg text-[#6B6782] hover:bg-[#F2F1F8] dark:hover:bg-[#1F1D2E] cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {currentImages.length > 0 ? (
+                      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
+                        {currentImages.map((src, idx) => (
+                          <div
+                            key={`${idx}-${src.slice(-16)}`}
+                            className={`relative aspect-square rounded-xl overflow-hidden border ${
+                              idx === 0
+                                ? 'border-[#5B3DF5] ring-2 ring-[#5B3DF5]/30'
+                                : 'border-[#E2DFEE] dark:border-[#2C2842]'
+                            }`}
+                          >
+                            <img src={src} alt={`Foto ${idx + 1}`} className="w-full h-full object-cover" />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateProductImages(
+                                  myBusiness.id,
+                                  editingGalleryProduct.id,
+                                  currentImages.filter((_, i) => i !== idx),
+                                )
+                              }
+                              aria-label={`Quitar foto ${idx + 1}`}
+                              className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                            {idx === 0 ? (
+                              <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded-md bg-[#5B3DF5] text-white text-[10px] font-semibold">
+                                Portada
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = [...currentImages];
+                                  const [picked] = next.splice(idx, 1);
+                                  onUpdateProductImages(myBusiness.id, editingGalleryProduct.id, [
+                                    picked,
+                                    ...next,
+                                  ]);
+                                }}
+                                className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded-md bg-black/65 text-white text-[10px] font-medium cursor-pointer"
+                              >
+                                Portada
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="p-6 rounded-xl bg-[#FAF9FD] dark:bg-[#191726] border border-dashed border-[#D6D2E6] dark:border-[#322E4A] text-center text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                        Este producto todavía no tiene fotos cargadas.
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#F0EEF7] dark:border-[#211E32]">
+                      {currentImages.length < MAX_PRODUCT_PHOTOS ? (
+                        <label className="min-h-[40px] px-3.5 rounded-xl tous-btn-pink text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer">
+                          <ImagePlus className="w-4 h-4" aria-hidden="true" />
+                          {isCompressingPhotos ? 'Optimizando...' : 'Agregar fotos'}
+                          <input
+                            type="file"
+                            accept="image/*"
+                            multiple
+                            onChange={(e) =>
+                              handleExistingProductPhotosAdd(
+                                editingGalleryProduct.id,
+                                currentImages,
+                                e,
+                              )
+                            }
+                            className="sr-only"
+                          />
+                        </label>
+                      ) : (
+                        <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                          Máximo alcanzado ({MAX_PRODUCT_PHOTOS} fotos).
                         </span>
                       )}
-                    </div>
-                    <p className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
-                      {p.category} · Stock {p.stock}
-                      {p.sizes?.length ? ` · Talles: ${p.sizes.join(', ')}` : ''}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onOpenPromote({
-                          scope: 'producto',
-                          businessId: myBusiness.id,
-                          itemId: p.id,
-                          label: p.name,
-                        })
-                      }
-                      className={`min-h-[38px] px-3 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-                        p.featured
-                          ? 'bg-[#FCE7F3] dark:bg-[#3A1628] text-[#BE144C] dark:text-[#F9A8D4]'
-                          : 'bg-[#F4F3FA] dark:bg-[#1E1C2E] text-[#45415E] dark:text-[#CFCBE0] hover:bg-[#ECEAF7]'
-                      }`}
-                    >
-                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                      {p.featured ? 'Destacado' : 'Destacar'}
-                    </button>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs text-[#6B6782] dark:text-[#9D98B5]">ARS</span>
-                      <input
-                        type="number"
-                        min={0}
-                        step={100}
-                        value={p.price}
-                        onChange={(e) =>
-                          onUpdateProductPrice(myBusiness.id, p.id, Number(e.target.value) || 0)
-                        }
-                        className="w-28 min-h-[38px] px-3 rounded-xl bg-[#F4F3FA] dark:bg-[#1C1A2A] border border-[#E2DFEE] dark:border-[#2C2842] text-sm font-mono text-right tabular-nums outline-none focus:border-[#5B3DF5]"
-                      />
+                      <button
+                        type="button"
+                        onClick={() => setEditingGalleryProductId(null)}
+                        className="min-h-[40px] px-4 rounded-xl bg-[#F2F1F8] dark:bg-[#1F1D2E] text-xs font-semibold cursor-pointer"
+                      >
+                        Listo
+                      </button>
                     </div>
                   </div>
                 </div>
-              ))}
-            </div>
+              );
+            })()}
           </section>
 
           {/* Services offered list */}

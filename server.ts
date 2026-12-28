@@ -111,18 +111,20 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '6mb' }));
 
   // ==================== HEALTH & BOOTSTRAP ====================
-  app.get('/api/health', (_req, res) => {
+  const healthHandler = (_req: Request, res: Response) => {
     res.json({
       ok: true,
       mode: IS_PROD ? 'production' : 'local',
       storage: process.env.DATABASE_URL ? 'postgres-configured' : 'local-json',
-      domain: process.env.APP_DOMAIN || 'utechs.com.ar',
+      domain: process.env.APP_DOMAIN || 'tousapp.com.ar',
       timestamp: new Date().toISOString(),
     });
-  });
+  };
+  app.get('/health', healthHandler);
+  app.get('/api/health', healthHandler);
 
   app.get('/api/bootstrap', (req, res) => {
     const db = loadDb();
@@ -251,7 +253,7 @@ async function startServer() {
       }
       if (db.businesses.some((b) => b.slug.toLowerCase() === slug.toLowerCase())) {
         res.status(409).json({
-          error: `El slug "utechs.com.ar/${slug}" ya está en uso. Debe ser único.`,
+          error: `El slug "tousapp.com.ar/${slug}" ya está en uso. Debe ser único.`,
         });
         return;
       }
@@ -306,7 +308,7 @@ async function startServer() {
             : `${rubro} local en ${neighborhood}`,
         description:
           matching.length > 0 && isNewBranch
-            ? `Sucursal ${branchLabel} de ${businessName}, con enlace propio utechs.com.ar/${slug}.`
+            ? `Sucursal ${branchLabel} de ${businessName}, con enlace propio tousapp.com.ar/${slug}.`
             : `Comercio registrado por ${name}. Configurá tus productos, servicios y alias desde Ajustes.`,
         city,
         neighborhood,

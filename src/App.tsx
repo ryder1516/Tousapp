@@ -146,9 +146,15 @@ export default function App() {
   // External Admin Console route & shared live state
   const [isAdminRoute, setIsAdminRoute] = useState<boolean>(() => {
     try {
+      const host = window.location.hostname.toLowerCase();
       const hash = window.location.hash.toLowerCase();
       const params = new URLSearchParams(window.location.search);
-      return hash === '#admin' || hash.startsWith('#admin/') || params.get('panel') === 'admin';
+      return (
+        host.startsWith('admin.') ||
+        hash === '#admin' ||
+        hash.startsWith('#admin/') ||
+        params.get('panel') === 'admin'
+      );
     } catch {
       return false;
     }
@@ -173,10 +179,14 @@ export default function App() {
 
   useEffect(() => {
     const syncRoute = () => {
+      const host = window.location.hostname.toLowerCase();
       const hash = window.location.hash.toLowerCase();
       const params = new URLSearchParams(window.location.search);
       setIsAdminRoute(
-        hash === '#admin' || hash.startsWith('#admin/') || params.get('panel') === 'admin',
+        host.startsWith('admin.') ||
+          hash === '#admin' ||
+          hash.startsWith('#admin/') ||
+          params.get('panel') === 'admin',
       );
     };
     window.addEventListener('hashchange', syncRoute);
@@ -947,6 +957,70 @@ export default function App() {
     );
   };
 
+  const handleAddProduct = (
+    businessId: string,
+    product: {
+      name: string;
+      description: string;
+      price: number;
+      stock: number;
+      category: string;
+      sizes?: string[];
+      image?: string;
+      images?: string[];
+    },
+  ) => {
+    const gallery =
+      product.images && product.images.length > 0
+        ? product.images
+        : product.image
+          ? [product.image]
+          : undefined;
+    const newProduct: Product = {
+      id: `prod-${Date.now()}`,
+      businessId,
+      name: product.name,
+      description: product.description,
+      price: product.price,
+      stock: product.stock,
+      category: product.category,
+      sizes: product.sizes,
+      image: gallery?.[0],
+      images: gallery,
+    };
+    setBusinesses((prev) =>
+      prev.map((b) =>
+        b.id === businessId ? { ...b, products: [newProduct, ...b.products] } : b,
+      ),
+    );
+    notify(
+      gallery && gallery.length > 1
+        ? `Producto "${product.name}" agregado con ${gallery.length} fotos.`
+        : `Producto "${product.name}" agregado al catálogo.`,
+    );
+  };
+
+  const handleUpdateProductImages = (
+    businessId: string,
+    productId: string,
+    images: string[],
+  ) => {
+    setBusinesses((prev) =>
+      prev.map((b) =>
+        b.id === businessId
+          ? {
+              ...b,
+              products: b.products.map((p) =>
+                p.id === productId
+                  ? { ...p, images: images.length > 0 ? images : undefined, image: images[0] }
+                  : p,
+              ),
+            }
+          : b,
+      ),
+    );
+  };
+
   const handleImportCsvProducts = (
     businessId: string,
     rows: {
@@ -971,10 +1045,10 @@ export default function App() {
           category: r.category,
           sizes: r.sizes,
         }));
-        return { ...b, products: [...b.products, ...imported] };
+        return { ...b, products: [...imported, ...b.products] };
       }),
     );
-    notify(`Se cargaron ${rows.length} productos desde CSV.`);
+    notify(`Se cargaron ${rows.length} producto(s) al catálogo.`);
   };
 
   const handleUpdatePaymentAlias = (
@@ -1525,7 +1599,7 @@ export default function App() {
         setIsUserAuthenticated(true);
         notify(
           srvBiz
-            ? `Cuenta creada y guardada: utechs.com.ar/${srvBiz.slug}.`
+            ? `Cuenta creada y guardada: tousapp.com.ar/${srvBiz.slug}.`
             : `¡Bienvenido/a a tousapp, ${srvUser.name.split(' ')[0]}!`,
         );
       })
@@ -1795,6 +1869,8 @@ export default function App() {
               securityNotices={securityNotices}
               onOpenAuth={() => setAuthOpen(true)}
               onUpdateProductPrice={handleUpdateProductPrice}
+              onAddProduct={handleAddProduct}
+              onUpdateProductImages={handleUpdateProductImages}
               onImportCsvProducts={handleImportCsvProducts}
               onUpdatePaymentAlias={handleUpdatePaymentAlias}
               onRequestPlan={(planName) => {

@@ -109,7 +109,7 @@ export function validateUniqueSlug(
     return {
       valid: false,
       slug,
-      message: `El slug "utechs.com.ar/${slug}" ya está en uso. Debe ser único.`,
+      message: `El slug "tousapp.com.ar/${slug}" ya está en uso. Debe ser único.`,
     };
   }
 

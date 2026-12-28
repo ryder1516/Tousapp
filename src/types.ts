@@ -24,6 +24,7 @@ export interface Product {
   stock: number;
   category: string;
   image?: string;
+  images?: string[];
   featured?: boolean;
   featuredDays?: number;
 }
