@@ -114,6 +114,7 @@ async function startServer() {
 
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     if (IS_PROD) {
@@ -1001,6 +1002,26 @@ async function startServer() {
     );
     saveDb(db);
     res.json({ ok: true, globalSettings: db.globalSettings, auditLog: db.auditLog });
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint no encontrado.' });
+  });
+
+  // Safe error handler (prevents leaking stack traces on malformed JSON or runtime errors)
+  app.use((err: Error & { status?: number; type?: string }, _req: Request, res: Response, _next: NextFunction) => {
+    if (err?.type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'JSON inválido en la solicitud.' });
+      return;
+    }
+    if (err?.type === 'entity.too.large') {
+      res.status(413).json({ error: 'El archivo o cuerpo supera el límite permitido (6 MB).' });
+      return;
+    }
+    console.error('[server error]', err?.message || err);
+    res.status(err?.status && err.status >= 400 && err.status < 600 ? err.status : 500).json({
+      error: 'Error interno del servidor.',
+    });
   });
 
   // ==================== VITE DEV / PROD STATIC ====================
