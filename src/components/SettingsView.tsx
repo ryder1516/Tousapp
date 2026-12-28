@@ -303,12 +303,12 @@ export function SettingsView({
           </p>
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <span className="font-mono text-xs px-3 py-2 rounded-xl bg-[#F4F3FA] dark:bg-[#1C1A2A] text-[#5B3DF5] dark:text-[#C4B5FD]">
-              tousapp.ar/{myBusiness.slug}
+              utechs.com.ar/{myBusiness.slug}
             </span>
             <button
               type="button"
               onClick={() => {
-                navigator.clipboard?.writeText(`https://tousapp.ar/${myBusiness.slug}`).catch(() => {});
+                navigator.clipboard?.writeText(`https://utechs.com.ar/${myBusiness.slug}`).catch(() => {});
                 setCopiedLink(true);
                 setTimeout(() => setCopiedLink(false), 1600);
               }}
@@ -326,7 +326,7 @@ export function SettingsView({
             </button>
           </div>
         </div>
-        <QrCodeSvg seed={`tousapp.ar/${myBusiness.slug}`} size={102} />
+        <QrCodeSvg seed={`utechs.com.ar/${myBusiness.slug}`} size={102} />
       </section>
 
       {/* Business panel navigation */}

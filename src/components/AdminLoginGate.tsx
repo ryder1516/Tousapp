@@ -1,11 +1,11 @@
-import { useState } from 'react';
-import { ArrowLeft, Fingerprint, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
-import { ADMIN_OPERATOR_EMAIL } from '../data/adminMockData';
+import { useEffect, useState } from 'react';
+import { ArrowLeft, KeyRound, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { api } from '../utils/api';
 
 interface AdminLoginGateProps {
   darkMode: boolean;
   onToggleDarkMode: () => void;
-  onAuthenticated: (operatorEmail: string) => void;
+  onAuthenticated: (token: string, operatorEmail: string) => void;
   onBackToApp: () => void;
 }
 
@@ -15,39 +15,84 @@ export function AdminLoginGate({
   onAuthenticated,
   onBackToApp,
 }: AdminLoginGateProps) {
-  const [step, setStep] = useState<'email' | 'verify'>('email');
+  const [loading, setLoading] = useState(true);
+  const [configured, setConfigured] = useState(true);
+  const [adminEmailHint, setAdminEmailHint] = useState('');
   const [email, setEmail] = useState('');
-  const [code, setCode] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  const handleEmailSubmit = (e: React.FormEvent) => {
+  useEffect(() => {
+    let active = true;
+    api
+      .adminStatus()
+      .then((res) => {
+        if (!active) return;
+        if (res.ok) {
+          setConfigured(res.data.configured);
+          setAdminEmailHint(res.data.adminEmail);
+          setEmail(res.data.adminEmail);
+        }
+      })
+      .catch(() => {
+        if (active) setError('No se pudo conectar con el servidor local.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSetupSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = email.trim().toLowerCase();
-    if (!cleaned || !cleaned.includes('@')) {
-      setError('Ingresá un correo de administrador válido.');
+    if (password.length < 8) {
+      setError('La clave inicial debe tener al menos 8 caracteres.');
       return;
     }
-    if (cleaned !== ADMIN_OPERATOR_EMAIL.toLowerCase()) {
-      setError('Este correo no está autorizado en la lista de administradores.');
+    if (password !== confirmPassword) {
+      setError('Las contraseñas no coinciden.');
       return;
     }
+    setSubmitting(true);
     setError('');
-    setStep('verify');
+    try {
+      const res = await api.adminBootstrap(email.trim(), password);
+      if (res.ok && res.data.token && res.data.adminEmail) {
+        onAuthenticated(res.data.token, res.data.adminEmail);
+      } else {
+        setError(res.data.error || 'No se pudo crear la clave de administrador.');
+      }
+    } catch {
+      setError('Error de conexión con el servidor.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleCodeSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (code.trim().length < 6) {
-      setError('Ingresá los 6 dígitos de verificación (simulación de segundo factor).');
+    if (!email.trim() || !password) {
+      setError('Completá tu correo y clave.');
       return;
     }
+    setSubmitting(true);
     setError('');
-    onAuthenticated(email.trim().toLowerCase());
-  };
-
-  const handlePasskeyDemo = () => {
-    setError('');
-    onAuthenticated(ADMIN_OPERATOR_EMAIL);
+    try {
+      const res = await api.adminLogin(email.trim(), password);
+      if (res.ok && res.data.token && res.data.adminEmail) {
+        onAuthenticated(res.data.token, res.data.adminEmail);
+      } else {
+        setError(res.data.error || 'Credenciales inválidas.');
+      }
+    } catch {
+      setError('Error de conexión con el servidor.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -80,18 +125,97 @@ export function AdminLoginGate({
         <section className="w-full max-w-md rounded-xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 p-6 sm:p-8 space-y-6">
           <div className="space-y-2">
             <div className="w-11 h-11 rounded-lg bg-[#5B3DF5]/10 dark:bg-[#5B3DF5]/20 text-[#5B3DF5] dark:text-[#C4B5FD] flex items-center justify-center">
-              <Lock className="w-5 h-5" aria-hidden="true" />
+              {configured ? (
+                <Lock className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <KeyRound className="w-5 h-5" aria-hidden="true" />
+              )}
             </div>
             <h1 className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-white">
-              Acceso a consola de administración
+              {loading
+                ? 'Verificando estado...'
+                : configured
+                  ? 'Acceso a consola de administración'
+                  : 'Configuración inicial del administrador'}
             </h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              Ruta separada de la app (<span className="font-mono">#admin</span>). En producción este acceso corre en un subdominio propio (<span className="font-mono">admin.tousapp.ar</span>) con validación de rol y 2FA en el servidor.
+              {configured
+                ? 'Autenticación verificada en el servidor. En producción corre en admin.utechs.com.ar detrás de Cloudflare Access y 2FA.'
+                : 'Todavía no existe una clave configurada en este entorno. Creá tu clave de administrador por única vez (se guarda con hash scrypt en el servidor).'}
             </p>
           </div>
 
-          {step === 'email' ? (
-            <form onSubmit={handleEmailSubmit} className="space-y-4">
+          {!loading && !configured && (
+            <form onSubmit={handleSetupSubmit} className="space-y-4">
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Correo administrador autorizado
+                </span>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder={adminEmailHint}
+                  className="w-full min-h-[42px] px-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm outline-none focus:border-[#5B3DF5]"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Nueva clave (mínimo 8 caracteres)
+                </span>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm outline-none focus:border-[#5B3DF5]"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Repetir clave
+                </span>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="w-full min-h-[42px] px-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm outline-none focus:border-[#5B3DF5]"
+                />
+              </label>
+
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 flex items-start gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#5B3DF5] shrink-0 mt-0.5" aria-hidden="true" />
+                <span>
+                  En producción también podés fijar <span className="font-mono">ADMIN_PASSCODE</span> como variable de entorno para sobrescribir esta clave.
+                </span>
+              </div>
+
+              {error && (
+                <p role="alert" className="text-xs text-red-700 dark:text-red-400 font-medium">
+                  {error}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full min-h-[42px] px-4 rounded-lg bg-[#5B3DF5] hover:bg-[#4B2ED9] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
+              >
+                {submitting ? 'Guardando...' : 'Crear clave y entrar a consola'}
+              </button>
+            </form>
+          )}
+
+          {!loading && configured && (
+            <form onSubmit={handleLoginSubmit} className="space-y-4">
               <label className="block space-y-1.5">
                 <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
                   Correo autorizado
@@ -102,7 +226,21 @@ export function AdminLoginGate({
                   autoComplete="username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder={ADMIN_OPERATOR_EMAIL}
+                  placeholder={adminEmailHint}
+                  className="w-full min-h-[42px] px-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm outline-none focus:border-[#5B3DF5]"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Clave de administrador
+                </span>
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
                   className="w-full min-h-[42px] px-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-sm outline-none focus:border-[#5B3DF5]"
                 />
               </label>
@@ -115,75 +253,11 @@ export function AdminLoginGate({
 
               <button
                 type="submit"
-                className="w-full min-h-[42px] px-4 rounded-lg bg-[#5B3DF5] hover:bg-[#4B2ED9] text-white text-xs font-semibold cursor-pointer transition-colors"
+                disabled={submitting}
+                className="w-full min-h-[42px] px-4 rounded-lg bg-[#5B3DF5] hover:bg-[#4B2ED9] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer transition-colors"
               >
-                Continuar con verificación
+                {submitting ? 'Verificando...' : 'Ingresar a consola'}
               </button>
-
-              <div className="relative py-1">
-                <div className="border-t border-slate-200 dark:border-slate-800" />
-                <span className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 px-2 bg-white dark:bg-[#0F172A] text-[11px] text-slate-400">
-                  o
-                </span>
-              </div>
-
-              <button
-                type="button"
-                onClick={handlePasskeyDemo}
-                className="w-full min-h-[42px] px-4 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
-              >
-                <Fingerprint className="w-4 h-4 text-[#5B3DF5] dark:text-[#C4B5FD]" aria-hidden="true" />
-                Entrar con passkey del administrador
-              </button>
-            </form>
-          ) : (
-            <form onSubmit={handleCodeSubmit} className="space-y-4">
-              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[#5B3DF5] dark:text-[#C4B5FD] shrink-0" aria-hidden="true" />
-                <span className="truncate">{email}</span>
-              </div>
-
-              <label className="block space-y-1.5">
-                <span className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Código de segundo factor (6 dígitos)
-                </span>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  autoComplete="one-time-code"
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                  placeholder="Ej. 482910"
-                  className="w-full min-h-[42px] px-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-sm tracking-widest tabular-nums outline-none focus:border-[#5B3DF5]"
-                />
-              </label>
-
-              {error && (
-                <p role="alert" className="text-xs text-red-700 dark:text-red-400 font-medium">
-                  {error}
-                </p>
-              )}
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setStep('email');
-                    setError('');
-                    setCode('');
-                  }}
-                  className="min-h-[42px] px-4 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold cursor-pointer"
-                >
-                  Atrás
-                </button>
-                <button
-                  type="submit"
-                  className="flex-1 min-h-[42px] px-4 rounded-lg bg-[#5B3DF5] hover:bg-[#4B2ED9] text-white text-xs font-semibold cursor-pointer transition-colors"
-                >
-                  Verificar y entrar
-                </button>
-              </div>
             </form>
           )}
         </section>

@@ -1,0 +1,841 @@
+import 'dotenv/config';
+import express, { NextFunction, Request, Response } from 'express';
+import fs from 'fs';
+import path from 'path';
+import { createServer as createViteServer } from 'vite';
+import {
+  BillingStatus,
+  Business,
+  BusinessPlanId,
+  ReportStatus,
+  VerificationStatus,
+} from './src/types.ts';
+import { PLANS, formatARS, normalizeText } from './src/data/mockData.ts';
+import {
+  StoredSession,
+  appendAudit,
+  createSessionToken,
+  findSessionByToken,
+  hashSecret,
+  loadDb,
+  normalizePhoneServer,
+  nowArLabel,
+  revokeSessionToken,
+  saveDb,
+  slugifyServer,
+  timingSafeEqualString,
+  verifySecretHash,
+} from './server/store.ts';
+
+const PORT = Number(process.env.PORT || 3000);
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+// Simple in-memory rate limiter for auth routes (replace with Redis in multi-node production)
+const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkRateLimit(key: string, maxRequests = 15, windowMs = 60_000): boolean {
+  const now = Date.now();
+  const bucket = rateBuckets.get(key);
+  if (!bucket || bucket.resetAt <= now) {
+    rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (bucket.count >= maxRequests) return false;
+  bucket.count += 1;
+  return true;
+}
+
+function getBearerToken(req: Request): string | undefined {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return undefined;
+  const token = header.slice(7).trim();
+  return token.length > 0 ? token : undefined;
+}
+
+function getConfiguredAdminPasscode(): string {
+  return (process.env.ADMIN_PASSCODE || '').trim();
+}
+
+function getAuthorizedAdminEmail(): string {
+  const db = loadDb();
+  return (process.env.ADMIN_EMAIL || db.adminAuth.email || 'rydermichel@gmail.com').toLowerCase();
+}
+
+function getSession(req: Request): StoredSession | null {
+  const db = loadDb();
+  return findSessionByToken(db, getBearerToken(req));
+}
+
+function requireUser(req: Request, res: Response, next: NextFunction) {
+  const session = getSession(req);
+  if (!session || session.role !== 'user') {
+    res.status(401).json({ error: 'Sesión requerida.' });
+    return;
+  }
+  (req as Request & { session: StoredSession }).session = session;
+  next();
+}
+
+function requireAdmin(req: Request, res: Response, next: NextFunction) {
+  const session = getSession(req);
+  if (!session || session.role !== 'admin') {
+    res.status(401).json({ error: 'Acceso de administrador requerido.' });
+    return;
+  }
+  (req as Request & { session: StoredSession }).session = session;
+  next();
+}
+
+function getPublicCover(rubro: string): string {
+  const map: Record<string, string> = {
+    Cafetería: '/src/assets/images/cafe_especialidad_ba_1798463366821.jpg',
+    Indumentaria: '/src/assets/images/indumentaria_urbana_ba_1798463368126.jpg',
+    Barbería: '/src/assets/images/barberia_palermo_1798463368359.jpg',
+    Panadería: '/src/assets/images/panaderia_masa_madre_1798463370361.jpg',
+    Plomería: '/src/assets/images/plomero_servicio_ar_1798464525137.jpg',
+    Pintura: '/src/assets/images/pintor_servicio_ar_1798464523558.jpg',
+    'Deco y bazar': '/src/assets/images/ceramica_artesanal_1798463367981.jpg',
+    Servicios: '/src/assets/images/plomero_servicio_ar_1798464525137.jpg',
+  };
+  return map[rubro] || map['Cafetería'];
+}
+
+async function startServer() {
+  const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    next();
+  });
+
+  app.use(express.json({ limit: '2mb' }));
+
+  // ==================== HEALTH & BOOTSTRAP ====================
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      mode: IS_PROD ? 'production' : 'local',
+      storage: process.env.DATABASE_URL ? 'postgres-configured' : 'local-json',
+      domain: process.env.APP_DOMAIN || 'utechs.com.ar',
+      timestamp: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/bootstrap', (req, res) => {
+    const db = loadDb();
+    const session = getSession(req);
+    const activeBusinesses = db.businesses.filter(
+      (b) => !db.suspendedBusinessIds.includes(b.id),
+    );
+    res.json({
+      businesses: db.businesses,
+      suspendedBusinessIds: db.suspendedBusinessIds,
+      publicBusinessCount: activeBusinesses.length,
+      registeredUsers: db.users.map((u) => ({
+        id: u.id,
+        name: u.name,
+        phone: u.phone,
+        email: u.email,
+        accountType: u.accountType,
+        businessId: u.businessId,
+      })),
+      chats: session?.role === 'user' ? db.chats : db.chats.slice(0, 5),
+      contacts: db.contacts,
+      favorites: db.favorites,
+      activity: db.activity,
+      securityNotices: db.securityNotices,
+      globalSettings: db.globalSettings,
+    });
+  });
+
+  // ==================== AUTH ROUTES ====================
+  app.post('/api/auth/login', (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`login:${ip}`, 20, 60_000)) {
+      res.status(429).json({ error: 'Demasiados intentos. Esperá un minuto.' });
+      return;
+    }
+
+    const identifier = String(req.body?.identifier || '').trim();
+    if (!identifier) {
+      res.status(400).json({ error: 'Ingresá tu teléfono o correo electrónico.' });
+      return;
+    }
+
+    const db = loadDb();
+    const isMail = identifier.includes('@');
+    const lower = identifier.toLowerCase();
+    const digits = normalizePhoneServer(identifier);
+
+    const found = db.users.find(
+      (u) =>
+        (isMail && u.email.toLowerCase() === lower) ||
+        (!isMail && digits.length >= 8 && normalizePhoneServer(u.phone) === digits),
+    );
+
+    if (!found) {
+      res.status(404).json({
+        error: 'No encontramos una cuenta con ese teléfono o correo electrónico.',
+      });
+      return;
+    }
+
+    const token = createSessionToken(db, 'user', found.email, found.id);
+    res.json({ token, user: found });
+  });
+
+  app.post('/api/auth/register', (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`register:${ip}`, 15, 60_000)) {
+      res.status(429).json({ error: 'Demasiados intentos. Esperá un minuto.' });
+      return;
+    }
+
+    const name = String(req.body?.name || '').trim();
+    const phone = String(req.body?.phone || '').trim();
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const accountType: 'Persona' | 'Comercio' =
+      req.body?.accountType === 'Comercio' ? 'Comercio' : 'Persona';
+
+    if (!name || name.length < 2) {
+      res.status(400).json({ error: 'Ingresá tu nombre completo.' });
+      return;
+    }
+    const phoneDigits = normalizePhoneServer(phone);
+    if (phoneDigits.length < 8 || phoneDigits.length > 15) {
+      res.status(400).json({ error: 'Ingresá un número de teléfono válido.' });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
+      res.status(400).json({ error: 'Ingresá un correo electrónico válido.' });
+      return;
+    }
+
+    const db = loadDb();
+    if (db.users.some((u) => u.email.toLowerCase() === email)) {
+      res.status(409).json({ error: 'Ya existe una cuenta registrada con ese correo electrónico.' });
+      return;
+    }
+    if (db.users.some((u) => normalizePhoneServer(u.phone) === phoneDigits)) {
+      res.status(409).json({ error: 'Ya existe una cuenta registrada con ese teléfono.' });
+      return;
+    }
+
+    let createdBusiness: Business | undefined;
+    let updatedParentBranch: { parentId: string; branch: Business['branches'][0] } | undefined;
+
+    if (accountType === 'Comercio') {
+      const bd = req.body?.businessData || {};
+      const businessName = String(bd.businessName || '').trim();
+      const rubro = String(bd.rubro || 'Servicios').trim();
+      const city = String(bd.city || 'CABA').trim();
+      const neighborhood = String(bd.neighborhood || '').trim();
+      const isNewBranch = Boolean(bd.isNewBranch);
+      const branchName = String(bd.branchName || '').trim();
+      const slug = slugifyServer(String(bd.slug || ''));
+
+      if (!businessName) {
+        res.status(400).json({ error: 'Ingresá el nombre del comercio.' });
+        return;
+      }
+      if (!neighborhood) {
+        res.status(400).json({ error: 'Indicá el barrio o localidad del comercio.' });
+        return;
+      }
+      if (slug.length < 3) {
+        res.status(400).json({ error: 'El slug debe tener al menos 3 caracteres.' });
+        return;
+      }
+      if (db.businesses.some((b) => b.slug.toLowerCase() === slug.toLowerCase())) {
+        res.status(409).json({
+          error: `El slug "utechs.com.ar/${slug}" ya está en uso. Debe ser único.`,
+        });
+        return;
+      }
+
+      const normName = normalizeText(businessName);
+      const matching = db.businesses.filter((b) => normalizeText(b.name) === normName);
+
+      if (matching.length > 0) {
+        if (!isNewBranch) {
+          res.status(409).json({
+            error: `Ya existe "${matching[0].name}". Marcá que es otra sucursal distinta para continuar.`,
+          });
+          return;
+        }
+        if (!branchName) {
+          res.status(400).json({ error: 'Indicá el nombre de la nueva sucursal.' });
+          return;
+        }
+        const existingBranches = matching.flatMap((b) => b.branches);
+        const branchConflict = existingBranches.some(
+          (br) =>
+            normalizeText(br.name) === normalizeText(branchName) ||
+            normalizeText(br.neighborhood) === normalizeText(neighborhood),
+        );
+        if (branchConflict) {
+          res.status(409).json({
+            error: 'Ya existe una sucursal con ese nombre o en ese mismo barrio.',
+          });
+          return;
+        }
+      }
+
+      const branchLabel = branchName || `Sucursal ${neighborhood}`;
+      const newBranch = {
+        id: `br-${Date.now()}`,
+        name: branchLabel,
+        address: `${neighborhood}, ${city}`,
+        neighborhood,
+        city,
+        distanceKm: 1.2,
+        hours: 'Lun a Sáb · 09:00 a 19:00',
+      };
+
+      createdBusiness = {
+        id: `biz-${Date.now()}`,
+        slug,
+        name: matching.length > 0 && isNewBranch ? `${businessName} · ${branchLabel}` : businessName,
+        rubro,
+        tagline:
+          matching.length > 0 && isNewBranch
+            ? `Nueva sucursal en ${neighborhood}`
+            : `${rubro} local en ${neighborhood}`,
+        description:
+          matching.length > 0 && isNewBranch
+            ? `Sucursal ${branchLabel} de ${businessName}, con enlace propio utechs.com.ar/${slug}.`
+            : `Comercio registrado por ${name}. Configurá tus productos, servicios y alias desde Ajustes.`,
+        city,
+        neighborhood,
+        distanceKm: 1.2,
+        verified: false,
+        featured: false,
+        rating: 5.0,
+        reviewCount: 0,
+        responseTimeLabel: '~5 min',
+        deliveredCount: 0,
+        memberSince: '2026',
+        openToday: true,
+        coverImage: getPublicCover(rubro),
+        autoReplyMode: 'device',
+        offersBookings: true,
+        branches: [newBranch],
+        products: [],
+        services: [],
+        paymentMethods: [
+          {
+            id: `pm-${Date.now()}`,
+            entity: 'Mercado Pago',
+            holder: name,
+            alias: `${slug.replace(/-/g, '.')}.mp`,
+            cvuOrCbu: '0000003100000000000000',
+            depositAmount: 5000,
+            qrLabel: `QR ${businessName}`,
+            updatedAt: '2026-12-28',
+          },
+        ],
+        bookingSlots: [],
+        reviews: [],
+      };
+
+      if (matching.length > 0 && isNewBranch) {
+        updatedParentBranch = { parentId: matching[0].id, branch: newBranch };
+      }
+    }
+
+    const newUser = {
+      id: `usr-${Date.now()}`,
+      name,
+      phone,
+      email,
+      accountType,
+      businessId: createdBusiness?.id,
+      createdAt: new Date().toISOString(),
+    };
+
+    if (createdBusiness) {
+      if (updatedParentBranch) {
+        db.businesses = db.businesses.map((b) =>
+          b.id === updatedParentBranch!.parentId
+            ? { ...b, branches: [...b.branches, updatedParentBranch!.branch] }
+            : b,
+        );
+      }
+      db.businesses = [createdBusiness, ...db.businesses];
+      db.businessPlans[createdBusiness.id] = 'inicial';
+    }
+
+    db.users = [newUser, ...db.users];
+    const token = createSessionToken(db, 'user', newUser.email, newUser.id);
+    saveDb(db);
+
+    res.status(201).json({ token, user: newUser, business: createdBusiness });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const db = loadDb();
+    revokeSessionToken(db, getBearerToken(req));
+    res.json({ ok: true });
+  });
+
+  // ==================== USER WORKSPACE SYNC ====================
+  app.put('/api/workspace/sync', requireUser, (req, res) => {
+    const db = loadDb();
+    const { chats, activity, favorites, securityNotices, businesses } = req.body || {};
+
+    if (Array.isArray(chats)) db.chats = chats;
+    if (Array.isArray(activity)) db.activity = activity;
+    if (Array.isArray(favorites)) db.favorites = favorites;
+    if (Array.isArray(securityNotices)) db.securityNotices = securityNotices;
+
+    // Allow updating merchant catalog/prices/services/slots while preserving admin-governed flags
+    if (Array.isArray(businesses)) {
+      const existingById = new Map(db.businesses.map((b) => [b.id, b]));
+      db.businesses = businesses.map((incoming: Business) => {
+        const prev = existingById.get(incoming.id);
+        if (!prev) return incoming;
+        return {
+          ...incoming,
+          verified: prev.verified,
+          featured: prev.featured,
+          featuredDays: prev.featuredDays,
+          featuredPlanLabel: prev.featuredPlanLabel,
+          slug: prev.slug,
+        };
+      });
+    }
+
+    saveDb(db);
+    res.json({ ok: true });
+  });
+
+  // ==================== PUBLIC / USER QUEUE SUBMISSIONS ====================
+  app.post('/api/reports', (req, res) => {
+    const db = loadDb();
+    const businessId = String(req.body?.businessId || '').trim();
+    const business = db.businesses.find((b) => b.id === businessId);
+    if (!business) {
+      res.status(404).json({ error: 'Comercio no encontrado.' });
+      return;
+    }
+    const reporterName = String(req.body?.reporterName || 'Usuario').trim().slice(0, 80);
+    const reason = String(req.body?.reason || 'Denuncia enviada desde ficha').trim().slice(0, 120);
+    const detail = String(req.body?.detail || '').trim().slice(0, 600);
+
+    const report = {
+      id: `REP-${Math.floor(920 + Math.random() * 75)}`,
+      businessId: business.id,
+      businessName: business.name,
+      reporterName,
+      reason,
+      detail: detail || `${reporterName} reportó a ${business.name} desde la app.`,
+      createdAt: nowArLabel(),
+      severity: 'Media' as const,
+      status: 'Abierta' as const,
+    };
+
+    db.moderationReports = [report, ...db.moderationReports];
+    saveDb(db);
+    res.status(201).json({ report });
+  });
+
+  app.post('/api/verifications', requireUser, (req, res) => {
+    const db = loadDb();
+    const businessId = String(req.body?.businessId || '').trim();
+    const ownerName = String(req.body?.ownerName || '').trim();
+    const cuitOrDni = String(req.body?.cuitOrDni || '20-34918273-4').trim();
+    const business = db.businesses.find((b) => b.id === businessId);
+    if (!business) {
+      res.status(404).json({ error: 'Comercio no encontrado.' });
+      return;
+    }
+
+    const request = {
+      id: `VER-${Math.floor(310 + Math.random() * 600)}`,
+      businessId: business.id,
+      businessName: business.name,
+      ownerName: ownerName || 'Titular',
+      cuitOrDni,
+      city: business.city,
+      submittedAt: nowArLabel(),
+      status: 'Pendiente' as const,
+      docsChecked: { identity: true, taxProof: true, aliasOwnership: true },
+      reviewerNote: 'Enviado desde la app para revisión humana.',
+    };
+
+    db.verificationRequests = [
+      request,
+      ...db.verificationRequests.filter((r) => r.businessId !== business.id || r.status === 'Aprobada'),
+    ];
+    saveDb(db);
+    res.status(201).json({ request });
+  });
+
+  app.post('/api/billing/request', requireUser, (req, res) => {
+    const db = loadDb();
+    const businessId = String(req.body?.businessId || '').trim();
+    const planName = String(req.body?.planName || '').trim();
+    const business = db.businesses.find((b) => b.id === businessId);
+    const plan = PLANS.find((p) => p.name === planName);
+    if (!business || !plan || plan.monthlyPrice <= 0) {
+      res.status(400).json({ error: 'Solicitud de plan inválida.' });
+      return;
+    }
+
+    const record = {
+      id: `FAC-${Math.floor(1490 + Math.random() * 500)}`,
+      businessId: business.id,
+      businessName: business.name,
+      kind: 'Plan mensual' as const,
+      description: `Upgrade solicitado desde app: ${plan.name}`,
+      amount: plan.monthlyPrice,
+      planId: plan.id,
+      paymentRef: `PEND-${Math.floor(10000 + Math.random() * 89999)}`,
+      submittedAt: nowArLabel(),
+      status: 'Pendiente' as const,
+    };
+
+    db.billingRecords = [record, ...db.billingRecords];
+    saveDb(db);
+    res.status(201).json({ record });
+  });
+
+  // ==================== ADMIN AUTH & CONSOLE ROUTES ====================
+  app.get('/api/admin/status', (_req, res) => {
+    const db = loadDb();
+    const envPass = getConfiguredAdminPasscode();
+    res.json({
+      configured: Boolean(envPass || db.adminAuth.hash),
+      envOverride: Boolean(envPass),
+      adminEmail: getAuthorizedAdminEmail(),
+    });
+  });
+
+  // First-run atomic claim when ADMIN_PASSCODE env var is not configured
+  app.post('/api/admin/bootstrap', (req, res) => {
+    const envPass = getConfiguredAdminPasscode();
+    if (envPass) {
+      res.status(409).json({ error: 'La clave de administrador ya está definida por entorno.' });
+      return;
+    }
+    const db = loadDb();
+    if (db.adminAuth.hash) {
+      res.status(409).json({ error: 'La clave de administrador ya fue configurada.' });
+      return;
+    }
+
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    if (email !== getAuthorizedAdminEmail()) {
+      res.status(403).json({ error: 'Correo no autorizado como administrador.' });
+      return;
+    }
+    if (password.length < 8) {
+      res.status(400).json({ error: 'La clave debe tener al menos 8 caracteres.' });
+      return;
+    }
+
+    const { salt, hash } = hashSecret(password);
+    db.adminAuth = {
+      email,
+      salt,
+      hash,
+      claimedAt: new Date().toISOString(),
+    };
+    appendAudit(
+      db,
+      email,
+      'Clave admin creada',
+      'Consola administrativa',
+      'Configuración inicial de contraseña del administrador (hash scrypt).',
+    );
+    const token = createSessionToken(db, 'admin', email);
+    saveDb(db);
+
+    res.status(201).json({ token, adminEmail: email });
+  });
+
+  app.post('/api/admin/login', (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`admin-login:${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'Demasiados intentos. Esperá un minuto.' });
+      return;
+    }
+
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    if (email !== getAuthorizedAdminEmail()) {
+      res.status(403).json({ error: 'Correo no autorizado.' });
+      return;
+    }
+
+    const db = loadDb();
+    const envPass = getConfiguredAdminPasscode();
+
+    let valid = false;
+    if (envPass) {
+      valid = timingSafeEqualString(password, envPass);
+    } else if (db.adminAuth.salt && db.adminAuth.hash) {
+      valid = verifySecretHash(password, db.adminAuth.salt, db.adminAuth.hash);
+    } else {
+      res.status(409).json({ error: 'Todavía no configuraste la clave inicial del administrador.' });
+      return;
+    }
+
+    if (!valid) {
+      res.status(401).json({ error: 'Clave incorrecta.' });
+      return;
+    }
+
+    const token = createSessionToken(db, 'admin', email);
+    res.json({ token, adminEmail: email });
+  });
+
+  app.post('/api/admin/logout', (req, res) => {
+    const db = loadDb();
+    revokeSessionToken(db, getBearerToken(req));
+    res.json({ ok: true });
+  });
+
+  app.get('/api/admin/overview', requireAdmin, (_req, res) => {
+    const db = loadDb();
+    res.json({
+      businesses: db.businesses,
+      suspendedBusinessIds: db.suspendedBusinessIds,
+      businessPlans: db.businessPlans,
+      verificationRequests: db.verificationRequests,
+      moderationReports: db.moderationReports,
+      billingRecords: db.billingRecords,
+      securityNotices: db.securityNotices,
+      auditLog: db.auditLog,
+      globalSettings: db.globalSettings,
+    });
+  });
+
+  app.patch('/api/admin/businesses/:id', requireAdmin, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
+    const db = loadDb();
+    const id = String(req.params.id);
+    const biz = db.businesses.find((b) => b.id === id);
+    if (!biz) {
+      res.status(404).json({ error: 'Comercio no encontrado.' });
+      return;
+    }
+
+    const action = String(req.body?.action || '');
+    if (action === 'toggle-verify') {
+      biz.verified = !biz.verified;
+      appendAudit(
+        db,
+        session.email,
+        biz.verified ? 'Verificación otorgada' : 'Verificación quitada',
+        biz.name,
+        'Estado de verificación actualizado desde servidor.',
+      );
+    } else if (action === 'toggle-suspend') {
+      const exists = db.suspendedBusinessIds.includes(id);
+      db.suspendedBusinessIds = exists
+        ? db.suspendedBusinessIds.filter((x) => x !== id)
+        : [...db.suspendedBusinessIds, id];
+      appendAudit(
+        db,
+        session.email,
+        exists ? 'Comercio reactivado' : 'Comercio suspendido',
+        biz.name,
+        exists ? 'Comercio visible nuevamente en Buscar.' : 'Comercio oculto en Buscar.',
+      );
+    } else if (action === 'change-plan') {
+      const planId = req.body?.planId as BusinessPlanId;
+      if (!['inicial', 'pro', 'negocio'].includes(planId)) {
+        res.status(400).json({ error: 'Plan inválido.' });
+        return;
+      }
+      db.businessPlans[id] = planId;
+      appendAudit(db, session.email, 'Plan actualizado', biz.name, `Nuevo plan: ${planId}.`);
+    } else if (action === 'toggle-featured') {
+      const days = Math.max(1, Math.min(90, Number(req.body?.days) || 7));
+      biz.featured = !biz.featured;
+      biz.featuredDays = biz.featured ? days : undefined;
+      biz.featuredPlanLabel = biz.featured ? 'Publicidad' : undefined;
+      appendAudit(
+        db,
+        session.email,
+        biz.featured ? 'Destacado activado' : 'Destacado quitado',
+        biz.name,
+        biz.featured ? `Publicidad por ${days} días.` : 'Se quitó la publicidad.',
+      );
+    } else if (action === 'clear-alias-alert') {
+      biz.aliasChangedRecently = false;
+      appendAudit(
+        db,
+        session.email,
+        'Alerta alias cerrada',
+        biz.name,
+        'Titularidad confirmada y alerta de 48 h removida.',
+      );
+    } else {
+      res.status(400).json({ error: 'Acción inválida.' });
+      return;
+    }
+
+    saveDb(db);
+    res.json({ ok: true, business: biz, suspendedBusinessIds: db.suspendedBusinessIds, businessPlans: db.businessPlans, auditLog: db.auditLog });
+  });
+
+  app.patch('/api/admin/verifications/:id', requireAdmin, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
+    const db = loadDb();
+    const id = String(req.params.id);
+    const vReq = db.verificationRequests.find((r) => r.id === id);
+    if (!vReq) {
+      res.status(404).json({ error: 'Solicitud no encontrada.' });
+      return;
+    }
+
+    if (req.body?.toggleDoc && ['identity', 'taxProof', 'aliasOwnership'].includes(req.body.toggleDoc)) {
+      const k = req.body.toggleDoc as 'identity' | 'taxProof' | 'aliasOwnership';
+      vReq.docsChecked[k] = !vReq.docsChecked[k];
+    }
+
+    if (req.body?.status) {
+      const status = req.body.status as VerificationStatus;
+      vReq.status = status;
+      if (typeof req.body.note === 'string') vReq.reviewerNote = req.body.note.slice(0, 400);
+      const biz = db.businesses.find((b) => b.id === vReq.businessId);
+      if (biz && status === 'Aprobada') biz.verified = true;
+      if (biz && status === 'Rechazada') biz.verified = false;
+      appendAudit(
+        db,
+        session.email,
+        `Verificación ${status.toLowerCase()}`,
+        vReq.businessName,
+        vReq.reviewerNote || `Estado: ${status}`,
+      );
+    }
+
+    saveDb(db);
+    res.json({ ok: true, verificationRequests: db.verificationRequests, businesses: db.businesses, auditLog: db.auditLog });
+  });
+
+  app.patch('/api/admin/reports/:id', requireAdmin, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
+    const db = loadDb();
+    const id = String(req.params.id);
+    const rep = db.moderationReports.find((r) => r.id === id);
+    if (!rep) {
+      res.status(404).json({ error: 'Reporte no encontrado.' });
+      return;
+    }
+    const status = req.body?.status as ReportStatus;
+    rep.status = status;
+    if (typeof req.body?.note === 'string') rep.resolutionNote = req.body.note.slice(0, 400);
+    appendAudit(
+      db,
+      session.email,
+      `Reporte ${status.toLowerCase()}`,
+      rep.businessName,
+      rep.resolutionNote || `${rep.id}: ${status}`,
+    );
+    saveDb(db);
+    res.json({ ok: true, moderationReports: db.moderationReports, auditLog: db.auditLog });
+  });
+
+  app.patch('/api/admin/billing/:id', requireAdmin, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
+    const db = loadDb();
+    const id = String(req.params.id);
+    const rec = db.billingRecords.find((r) => r.id === id);
+    if (!rec) {
+      res.status(404).json({ error: 'Registro no encontrado.' });
+      return;
+    }
+    const status = req.body?.status as BillingStatus;
+    rec.status = status;
+    if (status === 'Aprobado') {
+      if (rec.planId) db.businessPlans[rec.businessId] = rec.planId;
+      if (rec.kind === 'Destacado' && rec.featuredDays) {
+        const biz = db.businesses.find((b) => b.id === rec.businessId);
+        if (biz) {
+          biz.featured = true;
+          biz.featuredDays = rec.featuredDays;
+          biz.featuredPlanLabel = 'Publicidad';
+        }
+      }
+    }
+    appendAudit(
+      db,
+      session.email,
+      `Pago ${status.toLowerCase()}`,
+      rec.businessName,
+      `${rec.id}: ${rec.description} (${formatARS(rec.amount)})`,
+    );
+    saveDb(db);
+    res.json({
+      ok: true,
+      billingRecords: db.billingRecords,
+      businesses: db.businesses,
+      businessPlans: db.businessPlans,
+      auditLog: db.auditLog,
+    });
+  });
+
+  app.patch('/api/admin/settings', requireAdmin, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
+    const db = loadDb();
+    const patch = req.body || {};
+    if (typeof patch.allowFeaturedCampaigns === 'boolean') {
+      db.globalSettings.allowFeaturedCampaigns = patch.allowFeaturedCampaigns;
+    }
+    if (typeof patch.allowServerAutoReplies === 'boolean') {
+      db.globalSettings.allowServerAutoReplies = patch.allowServerAutoReplies;
+    }
+    if (typeof patch.defaultServiceWarrantyDays === 'number') {
+      db.globalSettings.defaultServiceWarrantyDays = Math.max(1, Math.min(365, patch.defaultServiceWarrantyDays));
+    }
+    if (typeof patch.aliasAlertHours === 'number') {
+      db.globalSettings.aliasAlertHours = Math.max(12, Math.min(168, patch.aliasAlertHours));
+    }
+    appendAudit(
+      db,
+      session.email,
+      'Configuración global',
+      'Plataforma tousapp',
+      `Parámetros actualizados: ${Object.keys(patch).join(', ')}`,
+    );
+    saveDb(db);
+    res.json({ ok: true, globalSettings: db.globalSettings, auditLog: db.auditLog });
+  });
+
+  // ==================== VITE DEV / PROD STATIC ====================
+  if (!IS_PROD) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexHtml = path.resolve(distDir, 'index.html');
+      if (fs.existsSync(indexHtml)) {
+        res.sendFile(indexHtml);
+      } else {
+        res.status(404).send('Build no encontrado. Ejecutá npm run build primero.');
+      }
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`tousapp server escuchando en http://0.0.0.0:${PORT} (${IS_PROD ? 'prod' : 'dev'})`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Error al iniciar el servidor:', err);
+  process.exit(1);
+});

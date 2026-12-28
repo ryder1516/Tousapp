@@ -72,6 +72,7 @@ import {
   RegisteredUserAccount,
 } from './components/AuthScreen';
 import { IMAGES } from './data/mockData';
+import { api, getUserToken, setAdminToken, setUserToken } from './utils/api';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof MessageCircle }[] = [
   { id: 'chats', label: 'Chats', icon: MessageCircle },
@@ -112,13 +113,8 @@ export default function App() {
       businessId: 'biz-fuego-grano',
     },
   ]);
-  const [isUserAuthenticated, setIsUserAuthenticated] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem('tousapp-user-session') === 'active';
-    } catch {
-      return false;
-    }
-  });
+  const [isUserAuthenticated, setIsUserAuthenticated] = useState(false);
+  const [serverHydrated, setServerHydrated] = useState(false);
   const [userName, setUserName] = useState('Mateo Álvarez');
   const [userAccountType, setUserAccountType] = useState<AccountType>('Comercio');
   const [userPhone, setUserPhone] = useState('+54 9 11 5520-1984');
@@ -156,13 +152,7 @@ export default function App() {
       return false;
     }
   });
-  const [adminAuthenticated, setAdminAuthenticated] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem('tousapp-admin-session') === 'unlocked';
-    } catch {
-      return false;
-    }
-  });
+  const [adminAuthenticated, setAdminAuthenticated] = useState(false);
   const [suspendedBusinessIds, setSuspendedBusinessIds] = useState<string[]>([]);
   const [businessPlans, setBusinessPlans] = useState<Record<string, BusinessPlanId>>(
     INITIAL_BUSINESS_PLANS,
@@ -192,23 +182,98 @@ export default function App() {
     return () => window.removeEventListener('hashchange', syncRoute);
   }, []);
 
-  const unlockAdminSession = () => {
-    setAdminAuthenticated(true);
-    try {
-      sessionStorage.setItem('tousapp-admin-session', 'unlocked');
-    } catch {
-      // ignore
+  // Hydrate initial persisted data from local Express backend
+  useEffect(() => {
+    let active = true;
+    api
+      .bootstrap()
+      .then((res) => {
+        if (!active || !res.ok) return;
+        const d = res.data;
+        if (Array.isArray(d.businesses)) setBusinesses(d.businesses as Business[]);
+        if (Array.isArray(d.suspendedBusinessIds)) {
+          setSuspendedBusinessIds(d.suspendedBusinessIds as string[]);
+        }
+        if (Array.isArray(d.registeredUsers) && d.registeredUsers.length > 0) {
+          setRegisteredUsers(d.registeredUsers as RegisteredUserAccount[]);
+        }
+        if (Array.isArray(d.chats)) setChats(d.chats as ChatThread[]);
+        if (Array.isArray(d.contacts)) setContacts(d.contacts as Contact[]);
+        if (Array.isArray(d.favorites)) setFavorites(d.favorites as string[]);
+        if (Array.isArray(d.activity)) setActivity(d.activity as ActivityItem[]);
+        if (Array.isArray(d.securityNotices)) {
+          setSecurityNotices(d.securityNotices as SecurityNotice[]);
+        }
+        if (d.globalSettings) {
+          setAdminGlobalSettings(d.globalSettings as AdminGlobalSettings);
+        }
+      })
+      .catch(() => {
+        // Fallback smoothly to in-memory seed if API is temporarily unreachable
+      })
+      .finally(() => {
+        if (active) setServerHydrated(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Debounced workspace persistence for authenticated user sessions
+  useEffect(() => {
+    if (!serverHydrated || !isUserAuthenticated || !getUserToken()) return;
+    const timer = setTimeout(() => {
+      api
+        .syncWorkspace({
+          businesses,
+          chats,
+          activity,
+          favorites,
+          securityNotices,
+        })
+        .catch(() => {
+          // ignore transient offline sync errors
+        });
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [serverHydrated, isUserAuthenticated, businesses, chats, activity, favorites, securityNotices]);
+
+  const hydrateAdminOverview = async () => {
+    const res = await api.adminOverview();
+    if (!res.ok) return;
+    const d = res.data;
+    if (Array.isArray(d.businesses)) setBusinesses(d.businesses as Business[]);
+    if (Array.isArray(d.suspendedBusinessIds)) {
+      setSuspendedBusinessIds(d.suspendedBusinessIds as string[]);
     }
+    if (d.businessPlans) setBusinessPlans(d.businessPlans as Record<string, BusinessPlanId>);
+    if (Array.isArray(d.verificationRequests)) {
+      setVerificationRequests(d.verificationRequests as VerificationRequest[]);
+    }
+    if (Array.isArray(d.moderationReports)) {
+      setModerationReports(d.moderationReports as ModerationReport[]);
+    }
+    if (Array.isArray(d.billingRecords)) {
+      setBillingRecords(d.billingRecords as PlanBillingRecord[]);
+    }
+    if (Array.isArray(d.securityNotices)) {
+      setSecurityNotices(d.securityNotices as SecurityNotice[]);
+    }
+    if (Array.isArray(d.auditLog)) setAdminAuditLog(d.auditLog as AdminAuditEntry[]);
+    if (d.globalSettings) setAdminGlobalSettings(d.globalSettings as AdminGlobalSettings);
+  };
+
+  const unlockAdminSession = (token: string) => {
+    setAdminToken(token);
+    setAdminAuthenticated(true);
+    hydrateAdminOverview().catch(() => {});
     notify('Sesión de administrador iniciada.');
   };
 
   const lockAdminSession = () => {
+    api.adminLogout().catch(() => {});
+    setAdminToken(null);
     setAdminAuthenticated(false);
-    try {
-      sessionStorage.removeItem('tousapp-admin-session');
-    } catch {
-      // ignore
-    }
     notify('Sesión de administrador cerrada.');
   };
 
@@ -1255,102 +1320,94 @@ export default function App() {
   const handleToggleVerifyBusiness = (businessId: string) => {
     const target = businesses.find((b) => b.id === businessId);
     if (!target) return;
-    const next = !target.verified;
-    setBusinesses((prev) =>
-      prev.map((b) => (b.id === businessId ? { ...b, verified: next } : b)),
-    );
-    addAuditEntry(
-      next ? 'Verificación otorgada' : 'Verificación quitada',
-      target.name,
-      next
-        ? 'Se habilitó la insignia de comercio verificado desde la consola externa.'
-        : 'Se retiró la insignia de verificación del catálogo.',
-    );
-    notify(next ? `${target.name} verificado.` : `Se quitó verificación a ${target.name}.`);
+    api
+      .adminBusinessAction(businessId, { action: 'toggle-verify' })
+      .then((res) => {
+        if (!res.ok) return;
+        const nextBiz = res.data.business as Business;
+        setBusinesses((prev) => prev.map((b) => (b.id === businessId ? nextBiz : b)));
+        if (Array.isArray(res.data.auditLog)) setAdminAuditLog(res.data.auditLog as AdminAuditEntry[]);
+        notify(nextBiz.verified ? `${target.name} verificado.` : `Se quitó verificación a ${target.name}.`);
+      })
+      .catch(() => notify('Error al actualizar verificación.'));
   };
 
   const handleToggleSuspendBusiness = (businessId: string) => {
     const target = businesses.find((b) => b.id === businessId);
     if (!target) return;
-    const currentlySuspended = suspendedBusinessIds.includes(businessId);
-    setSuspendedBusinessIds((prev) =>
-      currentlySuspended ? prev.filter((id) => id !== businessId) : [...prev, businessId],
-    );
-    addAuditEntry(
-      currentlySuspended ? 'Comercio reactivado' : 'Comercio suspendido',
-      target.name,
-      currentlySuspended
-        ? 'El comercio volvió a mostrarse en Buscar.'
-        : 'El comercio quedó oculto en Buscar hasta revisión.',
-    );
-    notify(
-      currentlySuspended
-        ? `${target.name} reactivado en catálogo.`
-        : `${target.name} suspendido temporalmente.`,
-    );
+    api
+      .adminBusinessAction(businessId, { action: 'toggle-suspend' })
+      .then((res) => {
+        if (!res.ok) return;
+        const list = (res.data.suspendedBusinessIds as string[]) || [];
+        setSuspendedBusinessIds(list);
+        if (Array.isArray(res.data.auditLog)) setAdminAuditLog(res.data.auditLog as AdminAuditEntry[]);
+        notify(
+          list.includes(businessId)
+            ? `${target.name} suspendido temporalmente.`
+            : `${target.name} reactivado en catálogo.`,
+        );
+      })
+      .catch(() => notify('Error al actualizar estado.'));
   };
 
   const handleChangeBusinessPlan = (businessId: string, planId: BusinessPlanId) => {
     const target = businesses.find((b) => b.id === businessId);
     if (!target) return;
-    setBusinessPlans((prev) => ({ ...prev, [businessId]: planId }));
-    addAuditEntry(
-      'Plan actualizado',
-      target.name,
-      `Cambio manual de plan a ${planId.toUpperCase()}.`,
-    );
-    notify(`Plan de ${target.name} actualizado a ${planId}.`);
+    api
+      .adminBusinessAction(businessId, { action: 'change-plan', planId })
+      .then((res) => {
+        if (!res.ok) return;
+        if (res.data.businessPlans) setBusinessPlans(res.data.businessPlans as Record<string, BusinessPlanId>);
+        if (Array.isArray(res.data.auditLog)) setAdminAuditLog(res.data.auditLog as AdminAuditEntry[]);
+        notify(`Plan de ${target.name} actualizado a ${planId}.`);
+      })
+      .catch(() => notify('Error al actualizar plan.'));
   };
 
   const handleToggleBusinessFeatured = (businessId: string, days: number) => {
     const target = businesses.find((b) => b.id === businessId);
     if (!target) return;
-    const next = !target.featured;
-    setBusinesses((prev) =>
-      prev.map((b) =>
-        b.id === businessId
-          ? {
-              ...b,
-              featured: next,
-              featuredDays: next ? days : undefined,
-              featuredPlanLabel: next ? 'Publicidad' : undefined,
-            }
-          : b,
-      ),
-    );
-    addAuditEntry(
-      next ? 'Destacado activado' : 'Destacado quitado',
-      target.name,
-      next ? `Publicidad activa por ${days} días.` : 'Se desactivó la publicidad del comercio.',
-    );
-    notify(next ? `${target.name} destacado por ${days}d.` : `Destacado quitado en ${target.name}.`);
+    api
+      .adminBusinessAction(businessId, { action: 'toggle-featured', days })
+      .then((res) => {
+        if (!res.ok) return;
+        const nextBiz = res.data.business as Business;
+        setBusinesses((prev) => prev.map((b) => (b.id === businessId ? nextBiz : b)));
+        if (Array.isArray(res.data.auditLog)) setAdminAuditLog(res.data.auditLog as AdminAuditEntry[]);
+        notify(nextBiz.featured ? `${target.name} destacado por ${days}d.` : `Destacado quitado en ${target.name}.`);
+      })
+      .catch(() => notify('Error al actualizar destacado.'));
   };
 
   const handleClearAliasAlert = (businessId: string) => {
     const target = businesses.find((b) => b.id === businessId);
     if (!target) return;
-    setBusinesses((prev) =>
-      prev.map((b) => (b.id === businessId ? { ...b, aliasChangedRecently: false } : b)),
-    );
-    addAuditEntry(
-      'Alerta alias cerrada',
-      target.name,
-      'Se confirmó titularidad del alias actualizado y se quitó la alerta de 48 h.',
-    );
-    notify(`Alerta de alias resuelta en ${target.name}.`);
+    api
+      .adminBusinessAction(businessId, { action: 'clear-alias-alert' })
+      .then((res) => {
+        if (!res.ok) return;
+        const nextBiz = res.data.business as Business;
+        setBusinesses((prev) => prev.map((b) => (b.id === businessId ? nextBiz : b)));
+        if (Array.isArray(res.data.auditLog)) setAdminAuditLog(res.data.auditLog as AdminAuditEntry[]);
+        notify(`Alerta de alias resuelta en ${target.name}.`);
+      })
+      .catch(() => notify('Error al cerrar alerta.'));
   };
 
   const handleToggleVerificationDoc = (
     requestId: string,
     docKey: 'identity' | 'taxProof' | 'aliasOwnership',
   ) => {
-    setVerificationRequests((prev) =>
-      prev.map((r) =>
-        r.id === requestId
-          ? { ...r, docsChecked: { ...r.docsChecked, [docKey]: !r.docsChecked[docKey] } }
-          : r,
-      ),
-    );
+    api
+      .adminVerificationAction(requestId, { toggleDoc: docKey })
+      .then((res) => {
+        if (!res.ok) return;
+        if (Array.isArray(res.data.verificationRequests)) {
+          setVerificationRequests(res.data.verificationRequests as VerificationRequest[]);
+        }
+      })
+      .catch(() => {});
   };
 
   const handleUpdateVerificationStatus = (
@@ -1358,28 +1415,18 @@ export default function App() {
     status: VerificationStatus,
     note?: string,
   ) => {
-    const req = verificationRequests.find((r) => r.id === requestId);
-    if (!req) return;
-    setVerificationRequests((prev) =>
-      prev.map((r) =>
-        r.id === requestId ? { ...r, status, reviewerNote: note ?? r.reviewerNote } : r,
-      ),
-    );
-    if (status === 'Aprobada') {
-      setBusinesses((prev) =>
-        prev.map((b) => (b.id === req.businessId ? { ...b, verified: true } : b)),
-      );
-    } else if (status === 'Rechazada') {
-      setBusinesses((prev) =>
-        prev.map((b) => (b.id === req.businessId ? { ...b, verified: false } : b)),
-      );
-    }
-    addAuditEntry(
-      `Verificación ${status.toLowerCase()}`,
-      req.businessName,
-      note || `Solicitud ${req.id} actualizada a ${status}.`,
-    );
-    notify(`Solicitud ${req.id}: ${status}.`);
+    api
+      .adminVerificationAction(requestId, { status, note })
+      .then((res) => {
+        if (!res.ok) return;
+        if (Array.isArray(res.data.verificationRequests)) {
+          setVerificationRequests(res.data.verificationRequests as VerificationRequest[]);
+        }
+        if (Array.isArray(res.data.businesses)) setBusinesses(res.data.businesses as Business[]);
+        if (Array.isArray(res.data.auditLog)) setAdminAuditLog(res.data.auditLog as AdminAuditEntry[]);
+        notify(`Solicitud ${requestId}: ${status}.`);
+      })
+      .catch(() => notify('Error al actualizar verificación.'));
   };
 
   const handleUpdateReportStatus = (
@@ -1387,201 +1434,107 @@ export default function App() {
     status: ReportStatus,
     note?: string,
   ) => {
-    const rep = moderationReports.find((r) => r.id === reportId);
-    if (!rep) return;
-    setModerationReports((prev) =>
-      prev.map((r) =>
-        r.id === reportId ? { ...r, status, resolutionNote: note ?? r.resolutionNote } : r,
-      ),
-    );
-    addAuditEntry(
-      `Reporte ${status.toLowerCase()}`,
-      rep.businessName,
-      note || `${rep.id} (${rep.reason}) marcado como ${status}.`,
-    );
-    notify(`Reporte ${rep.id} actualizado a ${status}.`);
+    api
+      .adminReportAction(reportId, { status, note })
+      .then((res) => {
+        if (!res.ok) return;
+        if (Array.isArray(res.data.moderationReports)) {
+          setModerationReports(res.data.moderationReports as ModerationReport[]);
+        }
+        if (Array.isArray(res.data.auditLog)) setAdminAuditLog(res.data.auditLog as AdminAuditEntry[]);
+        notify(`Reporte ${reportId} actualizado a ${status}.`);
+      })
+      .catch(() => notify('Error al actualizar reporte.'));
   };
 
   const handleUpdateBillingStatus = (recordId: string, status: BillingStatus) => {
-    const rec = billingRecords.find((r) => r.id === recordId);
-    if (!rec) return;
-    setBillingRecords((prev) =>
-      prev.map((r) => (r.id === recordId ? { ...r, status } : r)),
-    );
-    if (status === 'Aprobado') {
-      if (rec.planId) {
-        setBusinessPlans((prev) => ({ ...prev, [rec.businessId]: rec.planId! }));
-      }
-      if (rec.kind === 'Destacado' && rec.featuredDays) {
-        setBusinesses((prev) =>
-          prev.map((b) =>
-            b.id === rec.businessId
-              ? {
-                  ...b,
-                  featured: true,
-                  featuredDays: rec.featuredDays,
-                  featuredPlanLabel: 'Publicidad',
-                }
-              : b,
-          ),
-        );
-      }
-    }
-    addAuditEntry(
-      `Pago ${status.toLowerCase()}`,
-      rec.businessName,
-      `${rec.id}: ${rec.description} (${formatARS(rec.amount)}).`,
-    );
-    notify(`${rec.id} marcado como ${status}.`);
+    api
+      .adminBillingAction(recordId, { status })
+      .then((res) => {
+        if (!res.ok) return;
+        if (Array.isArray(res.data.billingRecords)) {
+          setBillingRecords(res.data.billingRecords as PlanBillingRecord[]);
+        }
+        if (Array.isArray(res.data.businesses)) setBusinesses(res.data.businesses as Business[]);
+        if (res.data.businessPlans) setBusinessPlans(res.data.businessPlans as Record<string, BusinessPlanId>);
+        if (Array.isArray(res.data.auditLog)) setAdminAuditLog(res.data.auditLog as AdminAuditEntry[]);
+        notify(`${recordId} marcado como ${status}.`);
+      })
+      .catch(() => notify('Error al actualizar pago.'));
   };
 
   const handleUpdateGlobalSettings = (patch: Partial<AdminGlobalSettings>) => {
-    setAdminGlobalSettings((prev) => ({ ...prev, ...patch }));
-    addAuditEntry(
-      'Configuración global',
-      'Plataforma tousapp',
-      `Ajustes actualizados: ${Object.keys(patch).join(', ')}.`,
-    );
-    notify('Configuración global actualizada.');
+    api
+      .adminUpdateSettings(patch)
+      .then((res) => {
+        if (!res.ok) return;
+        if (res.data.globalSettings) {
+          setAdminGlobalSettings(res.data.globalSettings as AdminGlobalSettings);
+        }
+        if (Array.isArray(res.data.auditLog)) setAdminAuditLog(res.data.auditLog as AdminAuditEntry[]);
+        notify('Configuración global actualizada.');
+      })
+      .catch(() => notify('Error al guardar configuración global.'));
   };
 
   const handleUserLogin = (account: RegisteredUserAccount) => {
-    setUserName(account.name);
-    setUserPhone(account.phone);
-    setUserEmail(account.email);
-    setUserAccountType(account.accountType);
-    if (account.businessId) setMyBusinessId(account.businessId);
-    setIsUserAuthenticated(true);
-    try {
-      sessionStorage.setItem('tousapp-user-session', 'active');
-    } catch {
-      // ignore
-    }
-    notify(`¡Hola de nuevo, ${account.name.split(' ')[0]}!`);
+    api
+      .login(account.email)
+      .then((res) => {
+        if (!res.ok || !res.data.token) {
+          notify(res.data.error || 'No se pudo iniciar sesión.');
+          return;
+        }
+        setUserToken(res.data.token);
+        const srvUser = (res.data.user as unknown as RegisteredUserAccount) || account;
+        setUserName(srvUser.name);
+        setUserPhone(srvUser.phone);
+        setUserEmail(srvUser.email);
+        setUserAccountType(srvUser.accountType);
+        if (srvUser.businessId) setMyBusinessId(srvUser.businessId);
+        setIsUserAuthenticated(true);
+        notify(`¡Hola de nuevo, ${srvUser.name.split(' ')[0]}!`);
+      })
+      .catch(() => notify('Error de conexión con el servidor.'));
   };
 
   const handleUserRegister = (payload: RegisterSubmitPayload) => {
-    let createdBusinessId: string | undefined;
+    api
+      .register(payload as unknown as Record<string, unknown>)
+      .then((res) => {
+        if (!res.ok || !res.data.token || !res.data.user) {
+          notify(res.data.error || 'No se pudo completar el registro.');
+          return;
+        }
+        setUserToken(res.data.token);
+        const srvUser = res.data.user as unknown as RegisteredUserAccount;
+        const srvBiz = res.data.business as unknown as Business | undefined;
 
-    if (payload.accountType === 'Comercio' && payload.businessData) {
-      const bd = payload.businessData;
-      const newBizId = `biz-${Date.now()}`;
-      createdBusinessId = newBizId;
+        if (srvBiz) {
+          setBusinesses((prev) => [srvBiz, ...prev]);
+          setBusinessPlans((prev) => ({ ...prev, [srvBiz.id]: 'inicial' }));
+          setMyBusinessId(srvBiz.id);
+        }
 
-      const coverByRubro: Record<string, string> = {
-        Cafetería: IMAGES.cafe,
-        Indumentaria: IMAGES.ropa,
-        Barbería: IMAGES.barberia,
-        Panadería: IMAGES.panaderia,
-        Plomería: IMAGES.plomero,
-        Pintura: IMAGES.pintor,
-        'Deco y bazar': IMAGES.ceramica,
-        Servicios: IMAGES.plomero,
-      };
-
-      const branchLabel = bd.branchName || `Sucursal ${bd.neighborhood}`;
-      const newBranch = {
-        id: `br-${Date.now()}`,
-        name: branchLabel,
-        address: `${bd.neighborhood}, ${bd.city}`,
-        neighborhood: bd.neighborhood,
-        city: bd.city,
-        distanceKm: 1.2,
-        hours: 'Lun a Sáb · 09:00 a 19:00',
-      };
-
-      const newBusiness: Business = {
-        id: newBizId,
-        slug: bd.slug,
-        name: bd.isNewBranch ? `${bd.businessName} · ${branchLabel}` : bd.businessName,
-        rubro: bd.rubro,
-        tagline: bd.isNewBranch
-          ? `Nueva sucursal en ${bd.neighborhood}`
-          : `${bd.rubro} local en ${bd.neighborhood}`,
-        description: bd.isNewBranch
-          ? `Sucursal ${branchLabel} de ${bd.businessName}, con enlace propio tousapp.ar/${bd.slug}.`
-          : `Comercio registrado por ${payload.name}. Configurá tus productos, servicios y alias desde Ajustes.`,
-        city: bd.city,
-        neighborhood: bd.neighborhood,
-        distanceKm: 1.2,
-        verified: false,
-        featured: false,
-        rating: 5.0,
-        reviewCount: 0,
-        responseTimeLabel: '~5 min',
-        deliveredCount: 0,
-        memberSince: '2026',
-        openToday: true,
-        coverImage: coverByRubro[bd.rubro] || IMAGES.cafe,
-        autoReplyMode: 'device',
-        offersBookings: true,
-        branches: [newBranch],
-        products: [],
-        services: [],
-        paymentMethods: [
-          {
-            id: `pm-${Date.now()}`,
-            entity: 'Mercado Pago',
-            holder: payload.name,
-            alias: `${bd.slug.replace(/-/g, '.')}.mp`,
-            cvuOrCbu: '0000003100000000000000',
-            depositAmount: 5000,
-            qrLabel: `QR ${bd.businessName}`,
-            updatedAt: '2026-12-28',
-          },
-        ],
-        bookingSlots: [],
-        reviews: [],
-      };
-
-      setBusinesses((prev) => {
-        const updated = bd.isNewBranch && bd.parentBusinessId
-          ? prev.map((b) =>
-              b.id === bd.parentBusinessId
-                ? { ...b, branches: [...b.branches, newBranch] }
-                : b,
-            )
-          : prev;
-        return [newBusiness, ...updated];
-      });
-      setBusinessPlans((prev) => ({ ...prev, [newBizId]: 'inicial' }));
-      setMyBusinessId(newBizId);
-    }
-
-    const newAccount: RegisteredUserAccount = {
-      id: `usr-${Date.now()}`,
-      name: payload.name,
-      phone: payload.phone,
-      email: payload.email,
-      accountType: payload.accountType,
-      businessId: createdBusinessId,
-    };
-
-    setRegisteredUsers((prev) => [newAccount, ...prev]);
-    setUserName(newAccount.name);
-    setUserPhone(newAccount.phone);
-    setUserEmail(newAccount.email);
-    setUserAccountType(newAccount.accountType);
-    setIsUserAuthenticated(true);
-    try {
-      sessionStorage.setItem('tousapp-user-session', 'active');
-    } catch {
-      // ignore
-    }
-    notify(
-      payload.businessData
-        ? `Cuenta creada con enlace único tousapp.ar/${payload.businessData.slug}.`
-        : `¡Bienvenido/a a tousapp, ${payload.name.split(' ')[0]}!`,
-    );
+        setRegisteredUsers((prev) => [srvUser, ...prev]);
+        setUserName(srvUser.name);
+        setUserPhone(srvUser.phone);
+        setUserEmail(srvUser.email);
+        setUserAccountType(srvUser.accountType);
+        setIsUserAuthenticated(true);
+        notify(
+          srvBiz
+            ? `Cuenta creada y guardada: utechs.com.ar/${srvBiz.slug}.`
+            : `¡Bienvenido/a a tousapp, ${srvUser.name.split(' ')[0]}!`,
+        );
+      })
+      .catch(() => notify('Error de conexión al registrar la cuenta.'));
   };
 
   const handleUserSignOut = () => {
+    api.logout().catch(() => {});
+    setUserToken(null);
     setIsUserAuthenticated(false);
-    try {
-      sessionStorage.removeItem('tousapp-user-session');
-    } catch {
-      // ignore
-    }
     notify('Sesión cerrada.');
   };
 
@@ -1844,47 +1797,32 @@ export default function App() {
               onImportCsvProducts={handleImportCsvProducts}
               onUpdatePaymentAlias={handleUpdatePaymentAlias}
               onRequestPlan={(planName) => {
-                const matched = PLANS.find((p) => p.name === planName);
-                if (matched && matched.monthlyPrice > 0) {
-                  setBillingRecords((prev) => [
-                    {
-                      id: `FAC-${Math.floor(1490 + Math.random() * 500)}`,
-                      businessId: myBusiness.id,
-                      businessName: myBusiness.name,
-                      kind: 'Plan mensual',
-                      description: `Upgrade solicitado desde app: ${planName}`,
-                      amount: matched.monthlyPrice,
-                      planId: matched.id,
-                      paymentRef: `PEND-${Math.floor(10000 + Math.random() * 89999)}`,
-                      submittedAt: `Hoy · ${nowTime()}`,
-                      status: 'Pendiente',
-                    },
-                    ...prev,
-                  ]);
-                }
+                api
+                  .requestBillingPlan({ businessId: myBusiness.id, planName })
+                  .then((res) => {
+                    if (res.ok && res.data.record) {
+                      setBillingRecords((prev) => [
+                        res.data.record as unknown as PlanBillingRecord,
+                        ...prev,
+                      ]);
+                    }
+                  })
+                  .catch(() => {});
                 notify(`Solicitud de "${planName}" enviada al panel admin.`);
               }}
               onSubmitVerification={() => {
                 setVerificationSent(true);
-                setVerificationRequests((prev) => [
-                  {
-                    id: `VER-${Math.floor(310 + Math.random() * 600)}`,
-                    businessId: myBusiness.id,
-                    businessName: myBusiness.name,
-                    ownerName: userName,
-                    cuitOrDni: '20-34918273-4',
-                    city: myBusiness.city,
-                    submittedAt: `Hoy · ${nowTime()}`,
-                    status: 'Pendiente',
-                    docsChecked: {
-                      identity: true,
-                      taxProof: true,
-                      aliasOwnership: true,
-                    },
-                    reviewerNote: 'Enviado desde la app para revisión humana.',
-                  },
-                  ...prev.filter((r) => r.businessId !== myBusiness.id || r.status === 'Aprobada'),
-                ]);
+                api
+                  .submitVerification({ businessId: myBusiness.id, ownerName: userName })
+                  .then((res) => {
+                    if (res.ok && res.data.request) {
+                      setVerificationRequests((prev) => [
+                        res.data.request as unknown as VerificationRequest,
+                        ...prev.filter((r) => r.businessId !== myBusiness.id || r.status === 'Aprobada'),
+                      ]);
+                    }
+                  })
+                  .catch(() => {});
                 notify('Documentación enviada a revisión en el panel admin.');
               }}
               verificationSent={verificationSent}
@@ -1976,20 +1914,22 @@ export default function App() {
           onOpenChat={handleOpenOrCreateChatForBusiness}
           onOpenPayment={(businessId) => setPaymentModal({ businessId })}
           onReport={(name) => {
-            setModerationReports((prev) => [
-              {
-                id: `REP-${Math.floor(920 + Math.random() * 75)}`,
+            api
+              .submitReport({
                 businessId: openBusiness.id,
-                businessName: name,
                 reporterName: userName,
                 reason: 'Denuncia enviada desde ficha',
                 detail: `El usuario ${userName} reportó el comercio ${name} desde la app para revisión humana.`,
-                createdAt: `Hoy · ${nowTime()}`,
-                severity: 'Media',
-                status: 'Abierta',
-              },
-              ...prev,
-            ]);
+              })
+              .then((res) => {
+                if (res.ok && res.data.report) {
+                  setModerationReports((prev) => [
+                    res.data.report as unknown as ModerationReport,
+                    ...prev,
+                  ]);
+                }
+              })
+              .catch(() => {});
             notify(`Denuncia registrada sobre ${name} en el panel admin.`);
           }}
           onOpenPromote={(target) => setPromoteTarget(target)}

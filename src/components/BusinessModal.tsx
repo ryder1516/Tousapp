@@ -68,7 +68,7 @@ export function BusinessModal({
   const [copiedSlug, setCopiedSlug] = useState(false);
   const [beforeMode, setBeforeMode] = useState<'despues' | 'antes'>('despues');
 
-  const businessUrl = `tousapp.ar/${business.slug}`;
+  const businessUrl = `utechs.com.ar/${business.slug}`;
 
   const copyBusinessLink = () => {
     navigator.clipboard?.writeText(`https://${businessUrl}`).catch(() => {});
