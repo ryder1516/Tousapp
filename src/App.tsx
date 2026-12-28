@@ -73,6 +73,7 @@ import {
 } from './components/AuthScreen';
 import { IMAGES } from './data/mockData';
 import { api, getUserToken, setAdminToken, setUserToken } from './utils/api';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof MessageCircle }[] = [
   { id: 'chats', label: 'Chats', icon: MessageCircle },
@@ -1989,6 +1990,7 @@ export default function App() {
           {toast}
         </div>
       )}
+      <OfflineIndicator />
     </div>
   );
 }

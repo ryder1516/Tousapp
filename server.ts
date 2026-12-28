@@ -1,9 +1,9 @@
 import 'dotenv/config';
-import express, { NextFunction, Request, Response } from 'express';
+import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
-import {
+import type {
   BillingStatus,
   Business,
   BusinessPlanId,
@@ -11,8 +11,8 @@ import {
   VerificationStatus,
 } from './src/types.ts';
 import { PLANS, formatARS, normalizeText } from './src/data/mockData.ts';
+import type { StoredSession } from './server/store.ts';
 import {
-  StoredSession,
   appendAudit,
   createSessionToken,
   findSessionByToken,
@@ -812,6 +812,7 @@ async function startServer() {
 
   // ==================== VITE DEV / PROD STATIC ====================
   if (!IS_PROD) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',

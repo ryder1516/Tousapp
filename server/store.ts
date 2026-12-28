@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import {
+import type {
   ActivityItem,
   AdminAuditEntry,
   AdminGlobalSettings,

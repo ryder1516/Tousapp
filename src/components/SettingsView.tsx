@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { AutoReplyConfig, Business, FeaturedTarget, SecurityNotice } from '../types';
 import { QrCodeSvg } from './QrCodeSvg';
+import { PWAInstallButton } from './PWAInstallButton';
 import {
   CSV_TEMPLATE_CONTENT,
   FEATURED_PRICING,
@@ -209,6 +210,7 @@ export function SettingsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start">
+          <PWAInstallButton />
           <button
             type="button"
             onClick={onToggleDataSaver}
