@@ -103,17 +103,8 @@ export default function App() {
   const [activity, setActivity] = useState<ActivityItem[]>(INITIAL_ACTIVITY);
   const [offlineMode, setOfflineMode] = useState(false);
 
-  // User profile & session state
-  const [registeredUsers, setRegisteredUsers] = useState<RegisteredUserAccount[]>([
-    {
-      id: 'usr-mateo',
-      name: 'Mateo Álvarez',
-      phone: '+54 9 11 5520-1984',
-      email: 'mateo@ejemplo.com.ar',
-      accountType: 'Comercio',
-      businessId: 'biz-fuego-grano',
-    },
-  ]);
+  // User profile & session state (no pre-seeded PII before auth)
+  const [registeredUsers, setRegisteredUsers] = useState<RegisteredUserAccount[]>([]);
   const [isUserAuthenticated, setIsUserAuthenticated] = useState(false);
   const [serverHydrated, setServerHydrated] = useState(false);
   const [userName, setUserName] = useState('Mateo Álvarez');
@@ -1552,64 +1543,96 @@ export default function App() {
       .catch(() => notify('Error al guardar configuración global.'));
   };
 
-  const handleUserLogin = (account: RegisteredUserAccount) => {
+  const handleUserLogin = (account: RegisteredUserAccount, token: string) => {
+    setUserToken(token);
+    setUserName(account.name);
+    setUserPhone(account.phone);
+    setUserEmail(account.email);
+    setUserAccountType(account.accountType);
+    if (account.businessId) setMyBusinessId(account.businessId);
+    setRegisteredUsers([account]);
+    setIsUserAuthenticated(true);
     api
-      .login(account.email)
+      .bootstrap()
       .then((res) => {
-        if (!res.ok || !res.data.token) {
-          notify(res.data.error || 'No se pudo iniciar sesión.');
-          return;
-        }
-        setUserToken(res.data.token);
-        const srvUser = (res.data.user as unknown as RegisteredUserAccount) || account;
-        setUserName(srvUser.name);
-        setUserPhone(srvUser.phone);
-        setUserEmail(srvUser.email);
-        setUserAccountType(srvUser.accountType);
-        if (srvUser.businessId) setMyBusinessId(srvUser.businessId);
-        setIsUserAuthenticated(true);
-        notify(`¡Hola de nuevo, ${srvUser.name.split(' ')[0]}!`);
+        if (!res.ok) return;
+        const d = res.data;
+        if (Array.isArray(d.businesses)) setBusinesses(d.businesses as Business[]);
+        if (Array.isArray(d.chats)) setChats(d.chats as ChatThread[]);
+        if (Array.isArray(d.activity)) setActivity(d.activity as ActivityItem[]);
+        if (Array.isArray(d.favorites)) setFavorites(d.favorites as string[]);
       })
-      .catch(() => notify('Error de conexión con el servidor.'));
+      .catch(() => {});
+    notify(`¡Hola de nuevo, ${account.name.split(' ')[0]}!`);
   };
 
-  const handleUserRegister = (payload: RegisterSubmitPayload) => {
-    api
-      .register(payload as unknown as Record<string, unknown>)
-      .then((res) => {
-        if (!res.ok || !res.data.token || !res.data.user) {
-          notify(res.data.error || 'No se pudo completar el registro.');
-          return;
-        }
-        setUserToken(res.data.token);
-        const srvUser = res.data.user as unknown as RegisteredUserAccount;
-        const srvBiz = res.data.business as unknown as Business | undefined;
+  const handleUserRegister = async (payload: RegisterSubmitPayload): Promise<string | null> => {
+    try {
+      const res = await api.register(payload as unknown as Record<string, unknown>);
+      if (!res.ok || !res.data.token || !res.data.user) {
+        return res.data.error || 'No se pudo completar el registro.';
+      }
+      setUserToken(res.data.token);
+      const srvUser = res.data.user as unknown as RegisteredUserAccount;
+      const srvBiz = res.data.business as unknown as Business | undefined;
 
-        if (srvBiz) {
-          setBusinesses((prev) => [srvBiz, ...prev]);
-          setBusinessPlans((prev) => ({ ...prev, [srvBiz.id]: 'inicial' }));
-          setMyBusinessId(srvBiz.id);
-        }
+      if (srvBiz) {
+        setBusinesses((prev) => [srvBiz, ...prev]);
+        setBusinessPlans((prev) => ({ ...prev, [srvBiz.id]: 'inicial' }));
+        setMyBusinessId(srvBiz.id);
+      }
 
-        setRegisteredUsers((prev) => [srvUser, ...prev]);
-        setUserName(srvUser.name);
-        setUserPhone(srvUser.phone);
-        setUserEmail(srvUser.email);
-        setUserAccountType(srvUser.accountType);
-        setIsUserAuthenticated(true);
-        notify(
-          srvBiz
-            ? `Cuenta creada y guardada: tousapp.com.ar/${srvBiz.slug}.`
-            : `¡Bienvenido/a a tousapp, ${srvUser.name.split(' ')[0]}!`,
-        );
-      })
-      .catch(() => notify('Error de conexión al registrar la cuenta.'));
+      setRegisteredUsers([srvUser]);
+      setUserName(srvUser.name);
+      setUserPhone(srvUser.phone);
+      setUserEmail(srvUser.email);
+      setUserAccountType(srvUser.accountType);
+      setIsUserAuthenticated(true);
+      notify(
+        srvBiz
+          ? `Cuenta creada y guardada: tousapp.com.ar/${srvBiz.slug}.`
+          : `¡Bienvenido/a a tousapp, ${srvUser.name.split(' ')[0]}!`,
+      );
+      return null;
+    } catch {
+      return 'Error de conexión al registrar la cuenta.';
+    }
+  };
+
+  const handleChangePassword = async (
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await api.changePassword(currentPassword, newPassword);
+      if (!res.ok || !res.data.token) {
+        return { ok: false, error: res.data.error || 'No se pudo cambiar la contraseña.' };
+      }
+      setUserToken(res.data.token);
+      notify('Contraseña actualizada. Se cerraron las otras sesiones.');
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Error de conexión con el servidor.' };
+    }
+  };
+
+  const handleLogoutAllSessions = async () => {
+    try {
+      await api.logoutAll();
+    } catch {
+      // clear local session regardless
+    }
+    setUserToken(null);
+    setIsUserAuthenticated(false);
+    setRegisteredUsers([]);
+    notify('Se cerraron todas tus sesiones activas.');
   };
 
   const handleUserSignOut = () => {
     api.logout().catch(() => {});
     setUserToken(null);
     setIsUserAuthenticated(false);
+    setRegisteredUsers([]);
     notify('Sesión cerrada.');
   };
 
@@ -1944,6 +1967,8 @@ export default function App() {
                 );
               }}
               onSignOut={handleUserSignOut}
+              onChangePassword={handleChangePassword}
+              onLogoutAll={handleLogoutAllSessions}
             />
           )}
         </main>

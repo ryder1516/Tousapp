@@ -75,6 +75,11 @@ interface SettingsViewProps {
   dataSaverMode: boolean;
   onToggleDataSaver: () => void;
   onSignOut?: () => void;
+  onChangePassword?: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onLogoutAll?: () => void;
 }
 
 export function SettingsView({
@@ -104,11 +109,22 @@ export function SettingsView({
   dataSaverMode,
   onToggleDataSaver,
   onSignOut,
+  onChangePassword,
+  onLogoutAll,
 }: SettingsViewProps) {
   const [copiedLink, setCopiedLink] = useState(false);
   const [panelTab, setPanelTab] = useState<
     'productos' | 'respuestas' | 'cobros' | 'planes' | 'verificacion' | 'arquitectura'
   >('productos');
+
+  // Account security panel state
+  const [showSecurityPanel, setShowSecurityPanel] = useState(false);
+  const [secCurrentPw, setSecCurrentPw] = useState('');
+  const [secNewPw, setSecNewPw] = useState('');
+  const [secConfirmPw, setSecConfirmPw] = useState('');
+  const [secFeedback, setSecFeedback] = useState('');
+  const [secError, setSecError] = useState('');
+  const [secSaving, setSecSaving] = useState(false);
 
   // CSV / Bulk import modal state
   const [csvFeedback, setCsvFeedback] = useState('');
@@ -389,6 +405,21 @@ export function SettingsView({
             Ver registro y passkey
           </button>
 
+          {(onChangePassword || onLogoutAll) && (
+            <button
+              type="button"
+              onClick={() => {
+                setShowSecurityPanel((v) => !v);
+                setSecError('');
+                setSecFeedback('');
+              }}
+              className="min-h-[42px] px-3.5 rounded-xl border border-[#E6E4F0] dark:border-[#2C2842] text-xs font-semibold text-[#5A5670] dark:text-[#CFCBE0] hover:text-[#5B3DF5] dark:hover:text-[#C4B5FD] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              Seguridad
+            </button>
+          )}
+
           {onSignOut && (
             <button
               type="button"
@@ -401,6 +432,122 @@ export function SettingsView({
           )}
         </div>
       </section>
+
+      {showSecurityPanel && (onChangePassword || onLogoutAll) && (
+        <section className="p-5 rounded-2xl bg-white dark:bg-[#141320] border border-[#E6E4F0] dark:border-[#262338] space-y-4">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h3 className="font-display font-bold text-base text-[#141320] dark:text-white inline-flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#5B3DF5] dark:text-[#C4B5FD]" aria-hidden="true" />
+                Seguridad de la cuenta
+              </h3>
+              <p className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
+                Tu contraseña se cifra con scrypt y tus sesiones se revocan al instante.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSecurityPanel(false)}
+              className="p-1.5 rounded-lg text-[#6B6782] hover:bg-[#F4F3FA] dark:hover:bg-[#1C1A2A] cursor-pointer"
+              aria-label="Cerrar seguridad"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {onChangePassword && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setSecError('');
+                setSecFeedback('');
+                if (secNewPw.length < 8) {
+                  setSecError('La nueva contraseña debe tener al menos 8 caracteres.');
+                  return;
+                }
+                if (secNewPw !== secConfirmPw) {
+                  setSecError('Las contraseñas nuevas no coinciden.');
+                  return;
+                }
+                setSecSaving(true);
+                const result = await onChangePassword(secCurrentPw, secNewPw);
+                setSecSaving(false);
+                if (!result.ok) {
+                  setSecError(result.error || 'No se pudo actualizar la contraseña.');
+                  return;
+                }
+                setSecCurrentPw('');
+                setSecNewPw('');
+                setSecConfirmPw('');
+                setSecFeedback('Contraseña actualizada y otras sesiones cerradas.');
+              }}
+              className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end"
+            >
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
+                  Contraseña actual
+                </span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  value={secCurrentPw}
+                  onChange={(e) => setSecCurrentPw(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
+                  Nueva contraseña (mín. 8)
+                </span>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={secNewPw}
+                  onChange={(e) => setSecNewPw(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
+                  Confirmar nueva
+                </span>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  value={secConfirmPw}
+                  onChange={(e) => setSecConfirmPw(e.target.value)}
+                  className="w-full min-h-[42px] px-3 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                />
+              </label>
+
+              <div className="md:col-span-3 flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="text-xs">
+                  {secError && <span className="text-[#D91A5B] dark:text-[#FB7185]">{secError}</span>}
+                  {secFeedback && <span className="text-emerald-700 dark:text-emerald-400">{secFeedback}</span>}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onLogoutAll && (
+                    <button
+                      type="button"
+                      onClick={onLogoutAll}
+                      className="min-h-[40px] px-3.5 rounded-xl border border-[#FBCFE8] dark:border-[#6B1F3A] text-xs font-semibold text-[#D91A5B] dark:text-[#FB7185] cursor-pointer"
+                    >
+                      Cerrar en todos los dispositivos
+                    </button>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={secSaving}
+                    className="min-h-[40px] px-4 rounded-xl tous-btn-pink text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {secSaving ? 'Guardando…' : 'Actualizar contraseña'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          )}
+        </section>
+      )}
 
       {/* Shareable business link and counter QR */}
       <section className="p-5 rounded-2xl bg-white dark:bg-[#141320] border border-[#E6E4F0] dark:border-[#262338] flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">

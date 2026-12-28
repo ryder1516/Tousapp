@@ -42,10 +42,45 @@ async function requestJson<T>(
 export const api = {
   bootstrap: () => requestJson<Record<string, unknown>>('/api/bootstrap', { method: 'GET' }, userTokenMem),
 
-  login: (identifier: string) =>
-    requestJson<{ token?: string; user?: Record<string, unknown>; error?: string }>(
-      '/api/auth/login',
+  accountStatus: (identifier: string) =>
+    requestJson<{ exists?: boolean; needsPasswordSetup?: boolean; error?: string }>(
+      '/api/auth/account-status',
       { method: 'POST', body: JSON.stringify({ identifier }) },
+    ),
+
+  claimPassword: (identifier: string, password: string) =>
+    requestJson<{ token?: string; user?: Record<string, unknown>; error?: string }>(
+      '/api/auth/claim-password',
+      { method: 'POST', body: JSON.stringify({ identifier, password }) },
+    ),
+
+  login: (identifier: string, password: string) =>
+    requestJson<{
+      token?: string;
+      user?: Record<string, unknown>;
+      needsPasswordSetup?: boolean;
+      error?: string;
+    }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ identifier, password }) }),
+
+  me: () =>
+    requestJson<{ user?: Record<string, unknown>; activeSessions?: number; error?: string }>(
+      '/api/auth/me',
+      { method: 'GET' },
+      userTokenMem,
+    ),
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    requestJson<{ ok?: boolean; token?: string; error?: string }>(
+      '/api/auth/change-password',
+      { method: 'POST', body: JSON.stringify({ currentPassword, newPassword }) },
+      userTokenMem,
+    ),
+
+  logoutAll: () =>
+    requestJson<{ ok?: boolean; revoked?: number; error?: string }>(
+      '/api/auth/logout-all',
+      { method: 'POST' },
+      userTokenMem,
     ),
 
   register: (payload: Record<string, unknown>) =>

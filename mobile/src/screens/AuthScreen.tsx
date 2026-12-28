@@ -12,6 +12,7 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { Eye, EyeOff, ShieldCheck } from 'lucide-react-native';
 import { APP_DOMAIN, mobileApi, saveStoredToken } from '../api';
 import { ThemeColors } from '../theme';
 import { Business, UserSession, normalizeText, slugify } from '../types';
@@ -24,10 +25,17 @@ interface AuthScreenProps {
 
 export function AuthScreen({ theme, businesses, onAuthenticated }: AuthScreenProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [identifier, setIdentifier] = useState('mateo@ejemplo.com.ar');
+  const [step, setStep] = useState<'form' | 'claim'>('form');
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [claimPassword, setClaimPassword] = useState('');
+  const [claimConfirm, setClaimConfirm] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('+54 9 11 ');
   const [email, setEmail] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regConfirm, setRegConfirm] = useState('');
   const [accountType, setAccountType] = useState<'Persona' | 'Comercio'>('Persona');
   const [businessName, setBusinessName] = useState('');
   const [rubro, setRubro] = useState('Servicios');
@@ -61,15 +69,55 @@ export function AuthScreen({ theme, businesses, onAuthenticated }: AuthScreenPro
 
   const handleLogin = async () => {
     setError('');
-    if (!identifier.trim()) {
+    const raw = identifier.trim();
+    if (!raw) {
       setError('Ingresá tu teléfono o correo electrónico.');
       return;
     }
     setLoading(true);
-    const res = await mobileApi.login(identifier.trim());
+    if (!password) {
+      const status = await mobileApi.accountStatus(raw);
+      setLoading(false);
+      if (status.ok && status.data.needsPasswordSetup) {
+        setClaimPassword('');
+        setClaimConfirm('');
+        setStep('claim');
+        return;
+      }
+      setError('Ingresá tu contraseña para continuar.');
+      return;
+    }
+    const res = await mobileApi.login(raw, password);
     setLoading(false);
+    if (res.status === 409 && res.data?.needsPasswordSetup) {
+      setClaimPassword('');
+      setClaimConfirm('');
+      setStep('claim');
+      return;
+    }
     if (!res.ok) {
       setError(res.error || 'No se pudo iniciar sesión.');
+      return;
+    }
+    await saveStoredToken(res.data.token);
+    onAuthenticated(res.data.user);
+  };
+
+  const handleClaimPassword = async () => {
+    setError('');
+    if (claimPassword.length < 8) {
+      setError('La contraseña debe tener al menos 8 caracteres.');
+      return;
+    }
+    if (claimPassword !== claimConfirm) {
+      setError('Las contraseñas no coinciden.');
+      return;
+    }
+    setLoading(true);
+    const res = await mobileApi.claimPassword(identifier.trim(), claimPassword);
+    setLoading(false);
+    if (!res.ok) {
+      setError(res.error || 'No se pudo configurar la contraseña.');
       return;
     }
     await saveStoredToken(res.data.token);
@@ -80,6 +128,14 @@ export function AuthScreen({ theme, businesses, onAuthenticated }: AuthScreenPro
     setError('');
     if (name.trim().length < 2) {
       setError('Ingresá tu nombre completo.');
+      return;
+    }
+    if (regPassword.length < 8) {
+      setError('Elegí una contraseña segura de al menos 8 caracteres.');
+      return;
+    }
+    if (regPassword !== regConfirm) {
+      setError('Las contraseñas no coinciden.');
       return;
     }
     if (accountType === 'Comercio') {
@@ -102,6 +158,7 @@ export function AuthScreen({ theme, businesses, onAuthenticated }: AuthScreenPro
       name: name.trim(),
       phone: phone.trim(),
       email: email.trim().toLowerCase(),
+      password: regPassword,
       accountType,
       businessData:
         accountType === 'Comercio'
@@ -187,7 +244,83 @@ export function AuthScreen({ theme, businesses, onAuthenticated }: AuthScreenPro
               </TouchableOpacity>
             </View>
 
-            {mode === 'login' ? (
+            {step === 'claim' ? (
+              <View style={styles.form}>
+                <Text style={[styles.claimTitle, { color: theme.text }]}>
+                  Configurá tu contraseña
+                </Text>
+                <Text style={[styles.hint, { color: theme.textMuted }]}>
+                  La cuenta ({identifier.trim()}) todavía no tenía contraseña. Definila por única vez para proteger tu acceso.
+                </Text>
+
+                <Text style={[styles.label, { color: theme.textMuted }]}>
+                  Nueva contraseña (mínimo 8 caracteres)
+                </Text>
+                <View style={styles.passwordWrap}>
+                  <TextInput
+                    style={[inputStyle, styles.passwordInput]}
+                    value={claimPassword}
+                    onChangeText={setClaimPassword}
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    placeholder="Elegí una contraseña segura"
+                    placeholderTextColor={theme.textMuted}
+                  />
+                  <TouchableOpacity
+                    onPress={() => setShowPassword((v) => !v)}
+                    style={styles.eyeBtn}
+                  >
+                    {showPassword ? (
+                      <EyeOff size={18} color={theme.textMuted} />
+                    ) : (
+                      <Eye size={18} color={theme.textMuted} />
+                    )}
+                  </TouchableOpacity>
+                </View>
+
+                <Text style={[styles.label, { color: theme.textMuted }]}>
+                  Confirmar contraseña
+                </Text>
+                <TextInput
+                  style={inputStyle}
+                  value={claimConfirm}
+                  onChangeText={setClaimConfirm}
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  placeholder="Repetí la misma contraseña"
+                  placeholderTextColor={theme.textMuted}
+                />
+
+                {error ? (
+                  <Text style={[styles.error, { color: theme.danger }]}>{error}</Text>
+                ) : null}
+
+                <View style={styles.claimActions}>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setStep('form');
+                      setError('');
+                    }}
+                    style={[styles.backBtn, { backgroundColor: theme.surfaceAlt }]}
+                  >
+                    <Text style={{ color: theme.text, fontWeight: '600', fontSize: 13 }}>
+                      Atrás
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={loading}
+                    onPress={handleClaimPassword}
+                    style={[styles.cta, styles.flex, { backgroundColor: theme.cta, marginTop: 0 }]}
+                  >
+                    {loading ? (
+                      <ActivityIndicator color="#FFFFFF" />
+                    ) : (
+                      <Text style={styles.ctaText}>Guardar y entrar</Text>
+                    )}
+                  </TouchableOpacity>
+                </View>
+              </View>
+            ) : mode === 'login' ? (
               <View style={styles.form}>
                 <Text style={[styles.label, { color: theme.textMuted }]}>
                   Teléfono o correo electrónico
@@ -198,9 +331,32 @@ export function AuthScreen({ theme, businesses, onAuthenticated }: AuthScreenPro
                   onChangeText={setIdentifier}
                   autoCapitalize="none"
                   keyboardType="email-address"
-                  placeholder="mateo@ejemplo.com.ar o +54 9 11..."
+                  placeholder="tu@correo.com.ar o +54 9 11..."
                   placeholderTextColor={theme.textMuted}
                 />
+
+                <Text style={[styles.label, { color: theme.textMuted }]}>Contraseña</Text>
+                <View style={styles.passwordWrap}>
+                  <TextInput
+                    style={[inputStyle, styles.passwordInput]}
+                    value={password}
+                    onChangeText={setPassword}
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    placeholder="Tu contraseña"
+                    placeholderTextColor={theme.textMuted}
+                  />
+                  <TouchableOpacity
+                    onPress={() => setShowPassword((v) => !v)}
+                    style={styles.eyeBtn}
+                  >
+                    {showPassword ? (
+                      <EyeOff size={18} color={theme.textMuted} />
+                    ) : (
+                      <Eye size={18} color={theme.textMuted} />
+                    )}
+                  </TouchableOpacity>
+                </View>
 
                 {error ? (
                   <Text style={[styles.error, { color: theme.danger }]}>{error}</Text>
@@ -217,6 +373,13 @@ export function AuthScreen({ theme, businesses, onAuthenticated }: AuthScreenPro
                     <Text style={styles.ctaText}>Entrar</Text>
                   )}
                 </TouchableOpacity>
+
+                <View style={[styles.securityNote, { backgroundColor: theme.primarySoft }]}>
+                  <ShieldCheck size={16} color={theme.primary} />
+                  <Text style={[styles.securityNoteText, { color: theme.primary }]}>
+                    ¿Cuenta anterior sin contraseña (ej. mateo@ejemplo.com.ar)? Ingresá tu correo y tocá Entrar para crearla por única vez.
+                  </Text>
+                </View>
               </View>
             ) : (
               <View style={styles.form}>
@@ -247,6 +410,44 @@ export function AuthScreen({ theme, businesses, onAuthenticated }: AuthScreenPro
                   autoCapitalize="none"
                   keyboardType="email-address"
                   placeholder="tu@correo.com.ar"
+                  placeholderTextColor={theme.textMuted}
+                />
+
+                <Text style={[styles.label, { color: theme.textMuted }]}>
+                  Contraseña (mínimo 8 caracteres)
+                </Text>
+                <View style={styles.passwordWrap}>
+                  <TextInput
+                    style={[inputStyle, styles.passwordInput]}
+                    value={regPassword}
+                    onChangeText={setRegPassword}
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    placeholder="Elegí una contraseña segura"
+                    placeholderTextColor={theme.textMuted}
+                  />
+                  <TouchableOpacity
+                    onPress={() => setShowPassword((v) => !v)}
+                    style={styles.eyeBtn}
+                  >
+                    {showPassword ? (
+                      <EyeOff size={18} color={theme.textMuted} />
+                    ) : (
+                      <Eye size={18} color={theme.textMuted} />
+                    )}
+                  </TouchableOpacity>
+                </View>
+
+                <Text style={[styles.label, { color: theme.textMuted }]}>
+                  Repetir contraseña
+                </Text>
+                <TextInput
+                  style={inputStyle}
+                  value={regConfirm}
+                  onChangeText={setRegConfirm}
+                  secureTextEntry={!showPassword}
+                  autoCapitalize="none"
+                  placeholder="Repetí tu contraseña"
                   placeholderTextColor={theme.textMuted}
                 />
 
@@ -437,4 +638,20 @@ const styles = StyleSheet.create({
     marginTop: 10,
   },
   ctaText: { color: '#FFFFFF', fontSize: 14, fontWeight: '700' },
+  passwordWrap: { position: 'relative', justifyContent: 'center' },
+  passwordInput: { paddingRight: 44 },
+  eyeBtn: { position: 'absolute', right: 10, padding: 6 },
+  claimTitle: { fontSize: 18, fontWeight: '800' },
+  hint: { fontSize: 12, lineHeight: 18 },
+  claimActions: { flexDirection: 'row', gap: 10, marginTop: 10, alignItems: 'center' },
+  backBtn: { borderRadius: 14, paddingVertical: 14, paddingHorizontal: 18 },
+  securityNote: {
+    flexDirection: 'row',
+    gap: 8,
+    padding: 12,
+    borderRadius: 12,
+    marginTop: 6,
+    alignItems: 'flex-start',
+  },
+  securityNoteText: { flex: 1, fontSize: 11, lineHeight: 16, fontWeight: '500' },
 });

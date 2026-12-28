@@ -20,7 +20,9 @@ import {
   loadDb,
   normalizePhoneServer,
   nowArLabel,
+  revokeAllUserSessions,
   revokeSessionToken,
+  sanitizeUser,
   saveDb,
   slugifyServer,
   timingSafeEqualString,
@@ -105,9 +107,31 @@ async function startServer() {
   app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  app.use((_req, res, next) => {
+  const allowedOrigins = (process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter((o) => o.length > 0 && o !== '*');
+
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (IS_PROD) {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    }
+
+    const origin = req.headers.origin;
+    if (origin && allowedOrigins.includes(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+    }
+
+    if (req.method === 'OPTIONS') {
+      res.status(origin && allowedOrigins.includes(origin) ? 204 : 403).end();
+      return;
+    }
     next();
   });
 
@@ -132,18 +156,17 @@ async function startServer() {
     const activeBusinesses = db.businesses.filter(
       (b) => !db.suspendedBusinessIds.includes(b.id),
     );
+    const authUser =
+      session?.role === 'user' && session.userId
+        ? db.users.find((u) => u.id === session.userId)
+        : undefined;
+
     res.json({
       businesses: db.businesses,
       suspendedBusinessIds: db.suspendedBusinessIds,
       publicBusinessCount: activeBusinesses.length,
-      registeredUsers: db.users.map((u) => ({
-        id: u.id,
-        name: u.name,
-        phone: u.phone,
-        email: u.email,
-        accountType: u.accountType,
-        businessId: u.businessId,
-      })),
+      registeredUsers: authUser ? [sanitizeUser(authUser)] : [],
+      me: authUser ? sanitizeUser(authUser) : null,
       chats: session?.role === 'user' ? db.chats : db.chats.slice(0, 5),
       contacts: db.contacts,
       favorites: db.favorites,
@@ -153,7 +176,74 @@ async function startServer() {
     });
   });
 
+  function findUserByIdentifier(db: ReturnType<typeof loadDb>, rawIdentifier: string) {
+    const identifier = rawIdentifier.trim();
+    const isMail = identifier.includes('@');
+    const lower = identifier.toLowerCase();
+    const digits = normalizePhoneServer(identifier);
+    return db.users.find(
+      (u) =>
+        (isMail && u.email.toLowerCase() === lower) ||
+        (!isMail && digits.length >= 8 && normalizePhoneServer(u.phone) === digits),
+    );
+  }
+
   // ==================== AUTH ROUTES ====================
+  app.post('/api/auth/account-status', (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`acct-status:${ip}`, 30, 60_000)) {
+      res.status(429).json({ error: 'Demasiadas consultas. Esperá un minuto.' });
+      return;
+    }
+    const identifier = String(req.body?.identifier || '').trim();
+    if (!identifier) {
+      res.status(400).json({ error: 'Ingresá tu teléfono o correo electrónico.' });
+      return;
+    }
+    const db = loadDb();
+    const found = findUserByIdentifier(db, identifier);
+    res.json({
+      exists: Boolean(found),
+      needsPasswordSetup: Boolean(found && !found.passwordHash),
+    });
+  });
+
+  app.post('/api/auth/claim-password', (req, res) => {
+    const ip = req.ip || 'unknown';
+    if (!checkRateLimit(`claim-pw:${ip}`, 10, 60_000)) {
+      res.status(429).json({ error: 'Demasiados intentos. Esperá un minuto.' });
+      return;
+    }
+    const identifier = String(req.body?.identifier || '').trim();
+    const password = String(req.body?.password || '');
+    if (!identifier) {
+      res.status(400).json({ error: 'Ingresá tu teléfono o correo electrónico.' });
+      return;
+    }
+    if (password.length < 8) {
+      res.status(400).json({ error: 'La contraseña debe tener al menos 8 caracteres.' });
+      return;
+    }
+    const db = loadDb();
+    const found = findUserByIdentifier(db, identifier);
+    if (!found) {
+      res.status(404).json({ error: 'No encontramos esa cuenta.' });
+      return;
+    }
+    if (found.passwordHash) {
+      res.status(409).json({ error: 'Esta cuenta ya tiene una contraseña configurada.' });
+      return;
+    }
+    const { salt, hash } = hashSecret(password);
+    found.passwordSalt = salt;
+    found.passwordHash = hash;
+    found.failedLoginCount = 0;
+    found.lockedUntil = undefined;
+    const token = createSessionToken(db, 'user', found.email, found.id);
+    saveDb(db);
+    res.status(201).json({ token, user: sanitizeUser(found) });
+  });
+
   app.post('/api/auth/login', (req, res) => {
     const ip = req.ip || 'unknown';
     if (!checkRateLimit(`login:${ip}`, 20, 60_000)) {
@@ -162,31 +252,108 @@ async function startServer() {
     }
 
     const identifier = String(req.body?.identifier || '').trim();
+    const password = String(req.body?.password || '');
     if (!identifier) {
       res.status(400).json({ error: 'Ingresá tu teléfono o correo electrónico.' });
       return;
     }
 
     const db = loadDb();
-    const isMail = identifier.includes('@');
-    const lower = identifier.toLowerCase();
-    const digits = normalizePhoneServer(identifier);
-
-    const found = db.users.find(
-      (u) =>
-        (isMail && u.email.toLowerCase() === lower) ||
-        (!isMail && digits.length >= 8 && normalizePhoneServer(u.phone) === digits),
-    );
-
+    const found = findUserByIdentifier(db, identifier);
     if (!found) {
-      res.status(404).json({
-        error: 'No encontramos una cuenta con ese teléfono o correo electrónico.',
+      res.status(401).json({ error: 'Credenciales inválidas.' });
+      return;
+    }
+
+    if (!found.passwordHash || !found.passwordSalt) {
+      res.status(409).json({
+        error: 'Esta cuenta todavía no tiene contraseña. Configurala por única vez para entrar.',
+        needsPasswordSetup: true,
       });
       return;
     }
 
+    if (found.lockedUntil && found.lockedUntil > Date.now()) {
+      const waitMin = Math.max(1, Math.ceil((found.lockedUntil - Date.now()) / 60_000));
+      res.status(423).json({
+        error: `Cuenta bloqueada temporalmente por seguridad. Probá en ${waitMin} min.`,
+      });
+      return;
+    }
+
+    if (!password) {
+      res.status(400).json({ error: 'Ingresá tu contraseña.' });
+      return;
+    }
+
+    const ok = verifySecretHash(password, found.passwordSalt, found.passwordHash);
+    if (!ok) {
+      const fails = (found.failedLoginCount || 0) + 1;
+      found.failedLoginCount = fails;
+      if (fails >= 5) {
+        found.lockedUntil = Date.now() + 10 * 60_000;
+        found.failedLoginCount = 0;
+      }
+      saveDb(db);
+      res.status(401).json({ error: 'Credenciales inválidas.' });
+      return;
+    }
+
+    found.failedLoginCount = 0;
+    found.lockedUntil = undefined;
     const token = createSessionToken(db, 'user', found.email, found.id);
-    res.json({ token, user: found });
+    saveDb(db);
+    res.json({ token, user: sanitizeUser(found) });
+  });
+
+  app.get('/api/auth/me', requireUser, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
+    const db = loadDb();
+    const user = db.users.find((u) => u.id === session.userId);
+    if (!user) {
+      res.status(401).json({ error: 'Sesión inválida.' });
+      return;
+    }
+    const activeSessions = db.sessions.filter(
+      (s) => s.role === 'user' && s.userId === user.id && s.expiresAt > Date.now(),
+    ).length;
+    res.json({ user: sanitizeUser(user), activeSessions });
+  });
+
+  app.post('/api/auth/change-password', requireUser, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    if (newPassword.length < 8) {
+      res.status(400).json({ error: 'La nueva contraseña debe tener al menos 8 caracteres.' });
+      return;
+    }
+    const db = loadDb();
+    const user = db.users.find((u) => u.id === session.userId);
+    if (!user) {
+      res.status(401).json({ error: 'Sesión inválida.' });
+      return;
+    }
+    if (user.passwordHash && user.passwordSalt) {
+      if (!verifySecretHash(currentPassword, user.passwordSalt, user.passwordHash)) {
+        res.status(401).json({ error: 'La contraseña actual no es correcta.' });
+        return;
+      }
+    }
+    const { salt, hash } = hashSecret(newPassword);
+    user.passwordSalt = salt;
+    user.passwordHash = hash;
+    revokeAllUserSessions(db, user.id);
+    const nextToken = createSessionToken(db, 'user', user.email, user.id);
+    saveDb(db);
+    res.json({ ok: true, token: nextToken });
+  });
+
+  app.post('/api/auth/logout-all', requireUser, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
+    const db = loadDb();
+    const revoked = session.userId ? revokeAllUserSessions(db, session.userId) : 0;
+    res.json({ ok: true, revoked });
   });
 
   app.post('/api/auth/register', (req, res) => {
@@ -199,6 +366,7 @@ async function startServer() {
     const name = String(req.body?.name || '').trim();
     const phone = String(req.body?.phone || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
     const accountType: 'Persona' | 'Comercio' =
       req.body?.accountType === 'Comercio' ? 'Comercio' : 'Persona';
 
@@ -213,6 +381,10 @@ async function startServer() {
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
       res.status(400).json({ error: 'Ingresá un correo electrónico válido.' });
+      return;
+    }
+    if (password.length < 8) {
+      res.status(400).json({ error: 'Elegí una contraseña de al menos 8 caracteres.' });
       return;
     }
 
@@ -348,6 +520,7 @@ async function startServer() {
       }
     }
 
+    const { salt: userSalt, hash: userHash } = hashSecret(password);
     const newUser = {
       id: `usr-${Date.now()}`,
       name,
@@ -356,6 +529,8 @@ async function startServer() {
       accountType,
       businessId: createdBusiness?.id,
       createdAt: new Date().toISOString(),
+      passwordSalt: userSalt,
+      passwordHash: userHash,
     };
 
     if (createdBusiness) {
@@ -374,7 +549,7 @@ async function startServer() {
     const token = createSessionToken(db, 'user', newUser.email, newUser.id);
     saveDb(db);
 
-    res.status(201).json({ token, user: newUser, business: createdBusiness });
+    res.status(201).json({ token, user: sanitizeUser(newUser), business: createdBusiness });
   });
 
   app.post('/api/auth/logout', (req, res) => {
@@ -385,7 +560,9 @@ async function startServer() {
 
   // ==================== USER WORKSPACE SYNC ====================
   app.put('/api/workspace/sync', requireUser, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
     const db = loadDb();
+    const authUser = db.users.find((u) => u.id === session.userId);
     const { chats, activity, favorites, securityNotices, businesses } = req.body || {};
 
     if (Array.isArray(chats)) db.chats = chats;
@@ -393,21 +570,23 @@ async function startServer() {
     if (Array.isArray(favorites)) db.favorites = favorites;
     if (Array.isArray(securityNotices)) db.securityNotices = securityNotices;
 
-    // Allow updating merchant catalog/prices/services/slots while preserving admin-governed flags
-    if (Array.isArray(businesses)) {
-      const existingById = new Map(db.businesses.map((b) => [b.id, b]));
-      db.businesses = businesses.map((incoming: Business) => {
-        const prev = existingById.get(incoming.id);
-        if (!prev) return incoming;
-        return {
-          ...incoming,
-          verified: prev.verified,
-          featured: prev.featured,
-          featuredDays: prev.featuredDays,
-          featuredPlanLabel: prev.featuredPlanLabel,
-          slug: prev.slug,
-        };
-      });
+    // Enforce ownership: authenticated user can only edit their own business catalog/prices/photos
+    if (Array.isArray(businesses) && authUser?.businessId) {
+      const incomingOwn = businesses.find((b: Business) => b.id === authUser.businessId);
+      if (incomingOwn) {
+        db.businesses = db.businesses.map((prev) => {
+          if (prev.id !== authUser.businessId) return prev;
+          return {
+            ...incomingOwn,
+            id: prev.id,
+            slug: prev.slug,
+            verified: prev.verified,
+            featured: prev.featured,
+            featuredDays: prev.featuredDays,
+            featuredPlanLabel: prev.featuredPlanLabel,
+          };
+        });
+      }
     }
 
     saveDb(db);
@@ -445,8 +624,14 @@ async function startServer() {
   });
 
   app.post('/api/verifications', requireUser, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
     const db = loadDb();
+    const authUser = db.users.find((u) => u.id === session.userId);
     const businessId = String(req.body?.businessId || '').trim();
+    if (!authUser?.businessId || authUser.businessId !== businessId) {
+      res.status(403).json({ error: 'Solo podés verificar tu propio comercio.' });
+      return;
+    }
     const ownerName = String(req.body?.ownerName || '').trim();
     const cuitOrDni = String(req.body?.cuitOrDni || '20-34918273-4').trim();
     const business = db.businesses.find((b) => b.id === businessId);
@@ -477,8 +662,14 @@ async function startServer() {
   });
 
   app.post('/api/billing/request', requireUser, (req, res) => {
+    const session = (req as Request & { session: StoredSession }).session;
     const db = loadDb();
+    const authUser = db.users.find((u) => u.id === session.userId);
     const businessId = String(req.body?.businessId || '').trim();
+    if (!authUser?.businessId || authUser.businessId !== businessId) {
+      res.status(403).json({ error: 'Solo podés solicitar planes para tu propio comercio.' });
+      return;
+    }
     const planName = String(req.body?.planName || '').trim();
     const business = db.businesses.find((b) => b.id === businessId);
     const plan = PLANS.find((p) => p.name === planName);

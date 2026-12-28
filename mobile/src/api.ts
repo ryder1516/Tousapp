@@ -81,16 +81,40 @@ export interface BootstrapResponse {
 export const mobileApi = {
   bootstrap: () => request<BootstrapResponse>('/api/bootstrap'),
 
-  login: (identifier: string) =>
-    request<{ token: string; user: UserSession }>('/api/auth/login', {
+  accountStatus: (identifier: string) =>
+    request<{ exists?: boolean; needsPasswordSetup?: boolean }>('/api/auth/account-status', {
       method: 'POST',
       body: JSON.stringify({ identifier }),
+    }),
+
+  claimPassword: (identifier: string, password: string) =>
+    request<{ token: string; user: UserSession }>('/api/auth/claim-password', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, password }),
+    }),
+
+  login: (identifier: string, password: string) =>
+    request<{ token: string; user: UserSession; needsPasswordSetup?: boolean }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ identifier, password }),
+    }),
+
+  me: () =>
+    request<{ user: UserSession; activeSessions: number }>('/api/auth/me', {
+      method: 'GET',
+    }),
+
+  changePassword: (currentPassword: string, newPassword: string) =>
+    request<{ ok: boolean; token: string }>('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
     }),
 
   register: (payload: {
     name: string;
     phone: string;
     email: string;
+    password: string;
     accountType: 'Persona' | 'Comercio';
     businessData?: {
       businessName: string;
@@ -111,6 +135,9 @@ export const mobileApi = {
     ),
 
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  logoutAll: () =>
+    request<{ ok: boolean; revoked: number }>('/api/auth/logout-all', { method: 'POST' }),
 
   syncWorkspace: (payload: {
     chats?: ChatThread[];

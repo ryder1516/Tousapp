@@ -11,7 +11,7 @@ import {
   View,
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { ImagePlus, LogOut, Plus, Upload, X } from 'lucide-react-native';
+import { ImagePlus, Lock, LogOut, Plus, ShieldCheck, Upload, X } from 'lucide-react-native';
 import { APP_DOMAIN } from '../api';
 import { ThemeColors } from '../theme';
 import { Business, Product, UserSession } from '../types';
@@ -24,6 +24,11 @@ interface SettingsScreenProps {
   myBusiness: Business;
   onAddProduct: (product: Omit<Product, 'id' | 'businessId'>) => void;
   onBulkImportProducts: (rows: Omit<Product, 'id' | 'businessId'>[]) => void;
+  onChangePassword: (
+    currentPassword: string,
+    newPassword: string,
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onLogoutAll: () => void;
   onSignOut: () => void;
 }
 
@@ -37,6 +42,8 @@ export function SettingsScreen({
   myBusiness,
   onAddProduct,
   onBulkImportProducts,
+  onChangePassword,
+  onLogoutAll,
   onSignOut,
 }: SettingsScreenProps) {
   const [prodName, setProdName] = useState('');
@@ -47,6 +54,10 @@ export function SettingsScreen({
   const [prodImages, setProdImages] = useState<string[]>([]);
   const [showBulk, setShowBulk] = useState(false);
   const [bulkText, setBulkText] = useState('');
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
 
   const pickMultiplePhotos = async () => {
     const remaining = Math.max(0, MAX_PHOTOS - prodImages.length);
@@ -265,6 +276,87 @@ export function SettingsScreen({
         >
           <Plus size={16} color="#FFFFFF" />
           <Text style={styles.ctaText}>Guardar producto</Text>
+        </TouchableOpacity>
+      </View>
+
+      <View style={[styles.card, { backgroundColor: theme.surface, borderColor: theme.border }]}>
+        <View style={styles.rowBetween}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <ShieldCheck size={17} color={theme.primary} />
+            <Text style={[styles.cardTitle, { color: theme.text }]}>Seguridad de la cuenta</Text>
+          </View>
+        </View>
+        <Text style={{ fontSize: 12, color: theme.textMuted }}>
+          Tu sesión se guarda cifrada con Expo SecureStore y podés revocar todos los dispositivos.
+        </Text>
+
+        <TextInput
+          style={inputStyle}
+          value={currentPassword}
+          onChangeText={setCurrentPassword}
+          secureTextEntry
+          autoCapitalize="none"
+          placeholder="Contraseña actual"
+          placeholderTextColor={theme.textMuted}
+        />
+        <TextInput
+          style={inputStyle}
+          value={newPassword}
+          onChangeText={setNewPassword}
+          secureTextEntry
+          autoCapitalize="none"
+          placeholder="Nueva contraseña (mín. 8 caracteres)"
+          placeholderTextColor={theme.textMuted}
+        />
+        <TextInput
+          style={inputStyle}
+          value={confirmPassword}
+          onChangeText={setConfirmPassword}
+          secureTextEntry
+          autoCapitalize="none"
+          placeholder="Confirmar nueva contraseña"
+          placeholderTextColor={theme.textMuted}
+        />
+
+        <TouchableOpacity
+          disabled={savingPassword}
+          onPress={async () => {
+            if (newPassword.length < 8) {
+              Alert.alert('Contraseña corta', 'Elegí al menos 8 caracteres.');
+              return;
+            }
+            if (newPassword !== confirmPassword) {
+              Alert.alert('No coinciden', 'Revisá que las contraseñas nuevas sean iguales.');
+              return;
+            }
+            setSavingPassword(true);
+            const res = await onChangePassword(currentPassword, newPassword);
+            setSavingPassword(false);
+            if (!res.ok) {
+              Alert.alert('Error', res.error || 'No se pudo cambiar la contraseña.');
+              return;
+            }
+            setCurrentPassword('');
+            setNewPassword('');
+            setConfirmPassword('');
+            Alert.alert('Listo', 'Contraseña actualizada. Se cerraron tus otras sesiones.');
+          }}
+          style={[styles.cta, { backgroundColor: theme.primary }]}
+        >
+          <Lock size={15} color="#FFFFFF" />
+          <Text style={styles.ctaText}>
+            {savingPassword ? 'Guardando...' : 'Actualizar contraseña'}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          onPress={onLogoutAll}
+          style={[styles.signOutBtn, { backgroundColor: theme.surfaceAlt, borderColor: theme.border }]}
+        >
+          <LogOut size={15} color={theme.danger} />
+          <Text style={{ color: theme.danger, fontWeight: '700', fontSize: 13 }}>
+            Cerrar sesión en todos los dispositivos
+          </Text>
         </TouchableOpacity>
       </View>
 

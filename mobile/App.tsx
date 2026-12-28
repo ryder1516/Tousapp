@@ -10,7 +10,7 @@ import {
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { ClipboardList, MessageCircle, Search, Settings } from 'lucide-react-native';
-import { mobileApi, saveStoredToken } from './src/api';
+import { getStoredToken, mobileApi, saveStoredToken } from './src/api';
 import { DARK_THEME, LIGHT_THEME } from './src/theme';
 import {
   ActivityItem,
@@ -45,6 +45,16 @@ export default function App() {
 
   const hydrate = async () => {
     setLoading(true);
+    const savedToken = await getStoredToken();
+    if (savedToken) {
+      const meRes = await mobileApi.me();
+      if (meRes.ok && meRes.data?.user) {
+        setUser(meRes.data.user);
+      } else if (meRes.status === 401) {
+        await saveStoredToken(null);
+        setUser(null);
+      }
+    }
     const res = await mobileApi.bootstrap();
     if (res.ok) {
       setBusinesses(res.data.businesses || []);
@@ -162,6 +172,24 @@ export default function App() {
     );
   };
 
+  const handleChangePassword = async (
+    currentPassword: string,
+    newPassword: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const res = await mobileApi.changePassword(currentPassword, newPassword);
+    if (!res.ok || !res.data?.token) {
+      return { ok: false, error: res.error || 'No se pudo actualizar la contraseña.' };
+    }
+    await saveStoredToken(res.data.token);
+    return { ok: true };
+  };
+
+  const handleLogoutAll = async () => {
+    await mobileApi.logoutAll().catch(() => {});
+    await saveStoredToken(null);
+    setUser(null);
+  };
+
   const handleSignOut = async () => {
     await mobileApi.logout().catch(() => {});
     await saveStoredToken(null);
@@ -225,6 +253,8 @@ export default function App() {
               myBusiness={myBusiness}
               onAddProduct={handleAddProduct}
               onBulkImportProducts={handleBulkImportProducts}
+              onChangePassword={handleChangePassword}
+              onLogoutAll={handleLogoutAll}
               onSignOut={handleSignOut}
             />
           )}

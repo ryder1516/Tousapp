@@ -2,17 +2,19 @@ import { useMemo, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  Eye,
+  EyeOff,
   Fingerprint,
   Link2,
   Lock,
   Mail,
   Moon,
   ShieldCheck,
-  Smartphone,
   Store,
   Sun,
 } from 'lucide-react';
 import { AccountType, Business } from '../types';
+import { api } from '../utils/api';
 import {
   isValidEmail,
   isValidPhone,
@@ -36,6 +38,7 @@ export interface RegisterSubmitPayload {
   name: string;
   phone: string;
   email: string;
+  password: string;
   accountType: AccountType;
   businessData?: {
     businessName: string;
@@ -54,8 +57,8 @@ interface AuthScreenProps {
   onToggleDarkMode: () => void;
   businesses: Business[];
   registeredUsers: RegisteredUserAccount[];
-  onLoginSuccess: (account: RegisteredUserAccount) => void;
-  onRegisterSuccess: (payload: RegisterSubmitPayload) => void;
+  onLoginSuccess: (account: RegisteredUserAccount, token: string) => void;
+  onRegisterSuccess: (payload: RegisterSubmitPayload) => Promise<string | null> | void;
 }
 
 const RUBROS = [
@@ -78,17 +81,27 @@ export function AuthScreen({
   onRegisterSuccess,
 }: AuthScreenProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
-  const [step, setStep] = useState<'form' | 'otp' | 'passkey'>('form');
+  const [step, setStep] = useState<'form' | 'claim-password'>('form');
 
   // Login state
   const [loginIdentifier, setLoginIdentifier] = useState('');
-  const [matchedAccount, setMatchedAccount] = useState<RegisteredUserAccount | null>(null);
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Claim password state (legacy accounts without passwordHash)
+  const [claimPassword, setClaimPassword] = useState('');
+  const [claimPasswordConfirm, setClaimPasswordConfirm] = useState('');
+  const [showClaimPassword, setShowClaimPassword] = useState(false);
 
   // Registration state
   const [accountType, setAccountType] = useState<AccountType>('Comercio');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [regPasswordConfirm, setRegPasswordConfirm] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
   const [businessName, setBusinessName] = useState('');
   const [rubro, setRubro] = useState('Cafetería');
   const [city, setCity] = useState('CABA');
@@ -99,10 +112,6 @@ export function AuthScreen({
   const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(true);
 
-  // OTP state
-  const [otpCode, setOtpCode] = useState('');
-  const [pendingRegisterPayload, setPendingRegisterPayload] =
-    useState<RegisterSubmitPayload | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
 
   const businessValidation = useMemo(() => {
@@ -146,7 +155,7 @@ export function AuthScreen({
     }
   };
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const raw = loginIdentifier.trim();
     if (!raw) {
@@ -164,27 +173,68 @@ export function AuthScreen({
       return;
     }
 
-    const lower = raw.toLowerCase();
-    const digits = normalizePhone(raw);
-    const found = registeredUsers.find(
-      (u) =>
-        (isMail && u.email.toLowerCase() === lower) ||
-        (!isMail && normalizePhone(u.phone) === digits),
-    );
-
-    if (!found) {
-      setErrorMsg(
-        'No encontramos una cuenta con ese teléfono o correo. Probá con "mateo@ejemplo.com.ar", "+54 9 11 5520-1984" o creá una cuenta nueva.',
-      );
-      return;
-    }
-
     setErrorMsg('');
-    setMatchedAccount(found);
-    setStep('otp');
+    setSubmitting(true);
+    try {
+      // Check legacy accounts that don't have a password configured yet
+      if (!loginPassword) {
+        const statusRes = await api.accountStatus(raw);
+        if (statusRes.ok && statusRes.data.needsPasswordSetup) {
+          setClaimPassword('');
+          setClaimPasswordConfirm('');
+          setStep('claim-password');
+          return;
+        }
+        setErrorMsg('Ingresá tu contraseña para continuar.');
+        return;
+      }
+
+      const res = await api.login(raw, loginPassword);
+      if (res.status === 409 && res.data.needsPasswordSetup) {
+        setClaimPassword('');
+        setClaimPasswordConfirm('');
+        setStep('claim-password');
+        return;
+      }
+      if (!res.ok || !res.data.token || !res.data.user) {
+        setErrorMsg(res.data.error || 'No se pudo iniciar sesión. Revisá tus credenciales.');
+        return;
+      }
+      onLoginSuccess(res.data.user as unknown as RegisteredUserAccount, res.data.token);
+    } catch {
+      setErrorMsg('No pudimos conectar con el servidor. Intentá en unos segundos.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
-  const handleRegisterSubmit = (e: React.FormEvent) => {
+  const handleClaimPasswordSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (claimPassword.length < 8) {
+      setErrorMsg('La contraseña debe tener al menos 8 caracteres.');
+      return;
+    }
+    if (claimPassword !== claimPasswordConfirm) {
+      setErrorMsg('Las contraseñas no coinciden.');
+      return;
+    }
+    setErrorMsg('');
+    setSubmitting(true);
+    try {
+      const res = await api.claimPassword(loginIdentifier.trim(), claimPassword);
+      if (!res.ok || !res.data.token || !res.data.user) {
+        setErrorMsg(res.data.error || 'No se pudo configurar la contraseña.');
+        return;
+      }
+      onLoginSuccess(res.data.user as unknown as RegisteredUserAccount, res.data.token);
+    } catch {
+      setErrorMsg('Error de conexión con el servidor.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRegisterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
     if (!name.trim()) {
@@ -197,6 +247,14 @@ export function AuthScreen({
     }
     if (!isValidEmail(email)) {
       setErrorMsg('Ingresá un correo electrónico válido.');
+      return;
+    }
+    if (regPassword.length < 8) {
+      setErrorMsg('Elegí una contraseña segura de al menos 8 caracteres.');
+      return;
+    }
+    if (regPassword !== regPasswordConfirm) {
+      setErrorMsg('Las contraseñas no coinciden.');
       return;
     }
 
@@ -216,6 +274,7 @@ export function AuthScreen({
       return;
     }
 
+    let payload: RegisterSubmitPayload;
     if (accountType === 'Comercio') {
       const bizCheck = validateBusinessName(
         businessName,
@@ -240,10 +299,11 @@ export function AuthScreen({
         return;
       }
 
-      setPendingRegisterPayload({
+      payload = {
         name: name.trim(),
         phone: phone.trim(),
         email: email.trim().toLowerCase(),
+        password: regPassword,
         accountType: 'Comercio',
         businessData: {
           businessName: businessName.trim(),
@@ -255,14 +315,15 @@ export function AuthScreen({
           parentBusinessId: bizCheck.duplicateParent?.id,
           branchName: branchName.trim() || undefined,
         },
-      });
+      };
     } else {
-      setPendingRegisterPayload({
+      payload = {
         name: name.trim(),
         phone: phone.trim(),
         email: email.trim().toLowerCase(),
+        password: regPassword,
         accountType: 'Persona',
-      });
+      };
     }
 
     if (!acceptedTerms) {
@@ -271,31 +332,20 @@ export function AuthScreen({
     }
 
     setErrorMsg('');
-    setStep('otp');
-  };
-
-  const handleOtpSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (otpCode.trim().length !== 6) {
-      setErrorMsg('Ingresá cualquier código de 6 dígitos para validar la vista previa.');
-      return;
-    }
-    setErrorMsg('');
-    setStep('passkey');
-  };
-
-  const handleFinishAuth = () => {
-    if (mode === 'login' && matchedAccount) {
-      onLoginSuccess(matchedAccount);
-    } else if (mode === 'register' && pendingRegisterPayload) {
-      onRegisterSuccess(pendingRegisterPayload);
+    setSubmitting(true);
+    try {
+      const maybeError = await onRegisterSuccess(payload);
+      if (typeof maybeError === 'string' && maybeError) {
+        setErrorMsg(maybeError);
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const resetToForm = (nextMode: 'login' | 'register') => {
     setMode(nextMode);
     setStep('form');
-    setOtpCode('');
     setErrorMsg('');
   };
 
@@ -410,14 +460,50 @@ export function AuthScreen({
                         />
                         <input
                           type="text"
+                          autoComplete="username"
                           value={loginIdentifier}
                           onChange={(e) => {
                             setLoginIdentifier(e.target.value);
                             setErrorMsg('');
                           }}
-                          placeholder="Ej. +54 9 11 5520-1984 o mateo@ejemplo.com.ar"
+                          placeholder="Ej. +54 9 11 5520-1984 o tu@correo.com.ar"
                           className="w-full min-h-[46px] pl-10 pr-3.5 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
                         />
+                      </div>
+                    </label>
+
+                    <label className="block space-y-1.5">
+                      <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
+                        Contraseña
+                      </span>
+                      <div className="relative">
+                        <Lock
+                          className="w-4 h-4 text-[#7D7894] absolute left-3.5 top-1/2 -translate-y-1/2"
+                          aria-hidden="true"
+                        />
+                        <input
+                          type={showLoginPassword ? 'text' : 'password'}
+                          autoComplete="current-password"
+                          value={loginPassword}
+                          onChange={(e) => {
+                            setLoginPassword(e.target.value);
+                            setErrorMsg('');
+                          }}
+                          placeholder="Tu contraseña"
+                          className="w-full min-h-[46px] pl-10 pr-11 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowLoginPassword((v) => !v)}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#7D7894] hover:text-[#5B3DF5] cursor-pointer"
+                          aria-label={showLoginPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
+                        >
+                          {showLoginPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
                       </div>
                     </label>
 
@@ -430,28 +516,18 @@ export function AuthScreen({
 
                     <button
                       type="submit"
-                      className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer"
+                      disabled={submitting}
+                      className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer disabled:opacity-60"
                     >
-                      Enviar código de acceso
+                      {submitting ? 'Verificando…' : 'Iniciar sesión'}
                     </button>
 
-                    <div className="relative py-1">
-                      <div className="border-t border-[#ECEAF4] dark:border-[#262338]" />
-                      <span className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 px-2 bg-white dark:bg-[#141320] text-[11px] text-[#7D7894]">
-                        vista previa rápida
+                    <div className="p-3 rounded-xl bg-[#F2EFFD] dark:bg-[#201A3B] text-[11px] text-[#3C2F80] dark:text-[#D5CEFB] flex items-start gap-2">
+                      <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>
+                        ¿Tenés una cuenta anterior sin contraseña (ej. <span className="font-mono">mateo@ejemplo.com.ar</span>)? Escribí tu correo y tocá <strong>Iniciar sesión</strong> para crearla por única vez.
                       </span>
                     </div>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (registeredUsers[0]) onLoginSuccess(registeredUsers[0]);
-                      }}
-                      className="w-full min-h-[44px] px-4 rounded-xl bg-[#F2EFFD] dark:bg-[#231D40] text-[#5B3DF5] dark:text-[#C4B5FD] text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
-                    >
-                      <Fingerprint className="w-4 h-4" aria-hidden="true" />
-                      Entrar como Mateo Álvarez (Fuego y Grano Café)
-                    </button>
                   </form>
                 ) : (
                   <form onSubmit={handleRegisterSubmit} className="space-y-4">
@@ -495,6 +571,7 @@ export function AuthScreen({
                         </span>
                         <input
                           type="tel"
+                          autoComplete="tel"
                           value={phone}
                           onChange={(e) => setPhone(e.target.value)}
                           placeholder="+54 9 11 1234-5678"
@@ -508,9 +585,50 @@ export function AuthScreen({
                         </span>
                         <input
                           type="email"
+                          autoComplete="email"
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
                           placeholder="tu@correo.com.ar"
+                          className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <label className="block space-y-1">
+                        <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
+                          Contraseña (mín. 8 caracteres)
+                        </span>
+                        <div className="relative">
+                          <input
+                            type={showRegPassword ? 'text' : 'password'}
+                            autoComplete="new-password"
+                            value={regPassword}
+                            onChange={(e) => setRegPassword(e.target.value)}
+                            placeholder="••••••••"
+                            className="w-full min-h-[44px] pl-3.5 pr-10 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowRegPassword((v) => !v)}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-[#7D7894] cursor-pointer"
+                            aria-label={showRegPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
+                          >
+                            {showRegPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                      </label>
+
+                      <label className="block space-y-1">
+                        <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
+                          Repetir contraseña
+                        </span>
+                        <input
+                          type={showRegPassword ? 'text' : 'password'}
+                          autoComplete="new-password"
+                          value={regPasswordConfirm}
+                          onChange={(e) => setRegPasswordConfirm(e.target.value)}
+                          placeholder="••••••••"
                           className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
                         />
                       </label>
@@ -698,57 +816,82 @@ export function AuthScreen({
 
                     <button
                       type="submit"
-                      className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer"
+                      disabled={submitting}
+                      className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer disabled:opacity-60"
                     >
-                      Crear cuenta y verificar
+                      {submitting ? 'Creando cuenta…' : 'Crear cuenta segura'}
                     </button>
                   </form>
                 )}
               </>
             )}
 
-            {step === 'otp' && (
-              <form onSubmit={handleOtpSubmit} className="space-y-4">
+            {step === 'claim-password' && (
+              <form onSubmit={handleClaimPasswordSubmit} className="space-y-4">
                 <div className="space-y-1">
+                  <div className="w-12 h-12 rounded-2xl tous-gradient flex items-center justify-center text-white mb-2">
+                    <Fingerprint className="w-6 h-6" aria-hidden="true" />
+                  </div>
                   <h2 className="font-display text-xl font-bold text-[#141320] dark:text-white">
-                    Verificá tu identidad
+                    Configurá tu contraseña
                   </h2>
-                  <p className="text-xs text-[#6B6782] dark:text-[#9D98B5]">
-                    Enviamos un código de 6 dígitos a tu teléfono y correo.
+                  <p className="text-xs text-[#6B6782] dark:text-[#9D98B5] leading-relaxed">
+                    Esta cuenta ({loginIdentifier.trim()}) todavía no tenía contraseña. Definila por única vez para proteger tu acceso con cifrado scrypt.
                   </p>
                 </div>
 
-                <div className="p-4 rounded-2xl bg-[#F4F3FA] dark:bg-[#1B1929] flex items-start gap-3">
-                  <Smartphone className="w-5 h-5 text-[#5B3DF5] dark:text-[#C4B5FD] shrink-0 mt-0.5" />
-                  <p className="text-xs text-[#4F4B66] dark:text-[#CFCBE0] leading-relaxed">
-                    Vista previa para{' '}
-                    <strong>
-                      {mode === 'login'
-                        ? matchedAccount?.phone || matchedAccount?.email
-                        : `${phone} · ${email}`}
-                    </strong>
-                    . Ingresá cualquier número de 6 dígitos (ej. <span className="font-mono">123456</span>).
-                  </p>
-                </div>
-
-                <label className="block space-y-1">
+                <label className="block space-y-1.5">
                   <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
-                    Código de verificación (6 dígitos)
+                    Nueva contraseña (mínimo 8 caracteres)
+                  </span>
+                  <div className="relative">
+                    <Lock
+                      className="w-4 h-4 text-[#7D7894] absolute left-3.5 top-1/2 -translate-y-1/2"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type={showClaimPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={claimPassword}
+                      onChange={(e) => {
+                        setClaimPassword(e.target.value);
+                        setErrorMsg('');
+                      }}
+                      placeholder="Elegí una contraseña segura"
+                      className="w-full min-h-[46px] pl-10 pr-11 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowClaimPassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-[#7D7894] cursor-pointer"
+                      aria-label={showClaimPassword ? 'Ocultar contraseña' : 'Ver contraseña'}
+                    >
+                      {showClaimPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-medium text-[#45415E] dark:text-[#CFCBE0]">
+                    Confirmá tu contraseña
                   </span>
                   <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    value={otpCode}
-                    onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ''))}
-                    placeholder="123456"
-                    className="w-full min-h-[48px] px-4 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-center font-mono text-xl tracking-[0.35em] outline-none focus:border-[#5B3DF5]"
+                    type={showClaimPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    value={claimPasswordConfirm}
+                    onChange={(e) => {
+                      setClaimPasswordConfirm(e.target.value);
+                      setErrorMsg('');
+                    }}
+                    placeholder="Repetí la misma contraseña"
+                    className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#F6F5FB] dark:bg-[#1B1929] border border-[#E2DFEE] dark:border-[#2C2842] text-sm outline-none focus:border-[#5B3DF5]"
                   />
                 </label>
 
                 {errorMsg && (
-                  <p role="alert" className="text-xs text-[#D91A5B]">
-                    {errorMsg}
+                  <p role="alert" className="text-xs text-[#D91A5B] dark:text-[#FB7185] flex items-start gap-1.5">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                    <span>{errorMsg}</span>
                   </p>
                 )}
 
@@ -765,39 +908,13 @@ export function AuthScreen({
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 min-h-[46px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer"
+                    disabled={submitting}
+                    className="flex-1 min-h-[46px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer disabled:opacity-60"
                   >
-                    Validar código
+                    {submitting ? 'Guardando…' : 'Guardar y entrar'}
                   </button>
                 </div>
               </form>
-            )}
-
-            {step === 'passkey' && (
-              <div className="py-4 text-center space-y-4">
-                <div className="w-16 h-16 rounded-3xl tous-gradient mx-auto flex items-center justify-center text-white shadow-lg shadow-[#5B3DF5]/25">
-                  <Fingerprint className="w-8 h-8" aria-hidden="true" />
-                </div>
-                <div className="space-y-1">
-                  <h2 className="font-display text-xl font-bold text-[#141320] dark:text-white">
-                    Confirmá con passkey
-                  </h2>
-                  <p className="text-xs text-[#6B6782] dark:text-[#9D98B5] max-w-xs mx-auto leading-relaxed">
-                    Tu llave criptográfica vive en tu dispositivo. La biometría nunca sale de tu teléfono.
-                  </p>
-                </div>
-                <div className="p-3 rounded-xl bg-[#F2EFFD] dark:bg-[#201A3B] text-xs text-[#3C2F80] dark:text-[#D5CEFB] inline-flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  Sesión segura preparada para E2EE
-                </div>
-                <button
-                  type="button"
-                  onClick={handleFinishAuth}
-                  className="w-full min-h-[48px] rounded-2xl tous-btn-pink text-sm font-bold cursor-pointer"
-                >
-                  {mode === 'login' ? 'Entrar a tousapp' : 'Activar cuenta y entrar'}
-                </button>
-              </div>
             )}
           </section>
         </main>

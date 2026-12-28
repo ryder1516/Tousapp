@@ -39,6 +39,32 @@ export interface StoredUser {
   accountType: 'Persona' | 'Comercio';
   businessId?: string;
   createdAt: string;
+  passwordSalt?: string;
+  passwordHash?: string;
+  failedLoginCount?: number;
+  lockedUntil?: number;
+}
+
+export interface PublicUser {
+  id: string;
+  name: string;
+  phone: string;
+  email: string;
+  accountType: 'Persona' | 'Comercio';
+  businessId?: string;
+  createdAt: string;
+}
+
+export function sanitizeUser(user: StoredUser): PublicUser {
+  return {
+    id: user.id,
+    name: user.name,
+    phone: user.phone,
+    email: user.email,
+    accountType: user.accountType,
+    businessId: user.businessId,
+    createdAt: user.createdAt,
+  };
 }
 
 export interface StoredSession {
@@ -229,6 +255,14 @@ export function revokeSessionToken(db: DatabaseSchema, rawToken: string | undefi
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
   db.sessions = db.sessions.filter((s) => s.tokenHash !== tokenHash);
   saveDb(db);
+}
+
+export function revokeAllUserSessions(db: DatabaseSchema, userId: string): number {
+  const before = db.sessions.length;
+  db.sessions = db.sessions.filter((s) => !(s.role === 'user' && s.userId === userId));
+  const revoked = before - db.sessions.length;
+  saveDb(db);
+  return revoked;
 }
 
 export function slugifyServer(input: string): string {
