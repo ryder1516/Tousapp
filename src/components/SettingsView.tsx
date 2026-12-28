@@ -10,6 +10,7 @@ import {
   Gauge,
   Link2,
   Lock,
+  LogOut,
   MessageCircle,
   Moon,
   Plus,
@@ -36,6 +37,7 @@ interface SettingsViewProps {
   userName: string;
   userAccountType: 'Persona' | 'Comercio';
   userPhone: string;
+  userEmail?: string;
   myBusiness: Business;
   securityNotices: SecurityNotice[];
   onOpenAuth: () => void;
@@ -53,6 +55,7 @@ interface SettingsViewProps {
   onTestAutoReplyInChat: () => void;
   dataSaverMode: boolean;
   onToggleDataSaver: () => void;
+  onSignOut?: () => void;
 }
 
 export function SettingsView({
@@ -61,6 +64,7 @@ export function SettingsView({
   userName,
   userAccountType,
   userPhone,
+  userEmail,
   myBusiness,
   securityNotices,
   onOpenAuth,
@@ -78,6 +82,7 @@ export function SettingsView({
   onTestAutoReplyInChat,
   dataSaverMode,
   onToggleDataSaver,
+  onSignOut,
 }: SettingsViewProps) {
   const [copiedLink, setCopiedLink] = useState(false);
   const [panelTab, setPanelTab] = useState<
@@ -258,19 +263,32 @@ export function SettingsView({
               </span>
             </div>
             <p className="text-xs text-[#6B6782] dark:text-[#9D98B5] tabular-nums">
-              {userPhone} · Passkey activa en dispositivo
+              {userPhone}{userEmail ? ` · ${userEmail}` : ''} · Passkey activa en dispositivo
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenAuth}
-          className="min-h-[42px] px-4 rounded-xl bg-[#F2EFFD] dark:bg-[#231D40] text-[#5B3DF5] dark:text-[#C4B5FD] text-xs font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
-        >
-          <Fingerprint className="w-4 h-4" aria-hidden="true" />
-          Ver registro y passkey
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="min-h-[42px] px-4 rounded-xl bg-[#F2EFFD] dark:bg-[#231D40] text-[#5B3DF5] dark:text-[#C4B5FD] text-xs font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+          >
+            <Fingerprint className="w-4 h-4" aria-hidden="true" />
+            Ver registro y passkey
+          </button>
+
+          {onSignOut && (
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="min-h-[42px] px-3.5 rounded-xl border border-[#E6E4F0] dark:border-[#2C2842] text-xs font-semibold text-[#5A5670] dark:text-[#CFCBE0] hover:text-[#D91A5B] dark:hover:text-[#FB7185] inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              Cerrar sesión
+            </button>
+          )}
+        </div>
       </section>
 
       {/* Shareable business link and counter QR */}

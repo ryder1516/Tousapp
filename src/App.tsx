@@ -66,6 +66,12 @@ import { AuthModal } from './components/AuthModal';
 import { PromoteModal } from './components/PromoteModal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminLoginGate } from './components/AdminLoginGate';
+import {
+  AuthScreen,
+  RegisterSubmitPayload,
+  RegisteredUserAccount,
+} from './components/AuthScreen';
+import { IMAGES } from './data/mockData';
 
 const NAV_ITEMS: { id: TabId; label: string; icon: typeof MessageCircle }[] = [
   { id: 'chats', label: 'Chats', icon: MessageCircle },
@@ -95,10 +101,29 @@ export default function App() {
   const [activity, setActivity] = useState<ActivityItem[]>(INITIAL_ACTIVITY);
   const [offlineMode, setOfflineMode] = useState(false);
 
-  // User profile state
+  // User profile & session state
+  const [registeredUsers, setRegisteredUsers] = useState<RegisteredUserAccount[]>([
+    {
+      id: 'usr-mateo',
+      name: 'Mateo Álvarez',
+      phone: '+54 9 11 5520-1984',
+      email: 'mateo@ejemplo.com.ar',
+      accountType: 'Comercio',
+      businessId: 'biz-fuego-grano',
+    },
+  ]);
+  const [isUserAuthenticated, setIsUserAuthenticated] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('tousapp-user-session') === 'active';
+    } catch {
+      return false;
+    }
+  });
   const [userName, setUserName] = useState('Mateo Álvarez');
   const [userAccountType, setUserAccountType] = useState<AccountType>('Comercio');
   const [userPhone, setUserPhone] = useState('+54 9 11 5520-1984');
+  const [userEmail, setUserEmail] = useState('mateo@ejemplo.com.ar');
+  const [myBusinessId, setMyBusinessId] = useState<string>(INITIAL_BUSINESSES[0].id);
   const [verificationSent, setVerificationSent] = useState(false);
   const [securityNotices, setSecurityNotices] = useState<SecurityNotice[]>([
     {
@@ -246,7 +271,8 @@ export default function App() {
     ? businesses.find((b) => b.id === paymentModal.businessId) ?? null
     : null;
 
-  const myBusiness = businesses[0];
+  const myBusiness =
+    businesses.find((b) => b.id === myBusinessId) ?? businesses[0];
 
   const canReviewBusiness = (businessId: string) =>
     activity.some(
@@ -1419,6 +1445,146 @@ export default function App() {
     notify('Configuración global actualizada.');
   };
 
+  const handleUserLogin = (account: RegisteredUserAccount) => {
+    setUserName(account.name);
+    setUserPhone(account.phone);
+    setUserEmail(account.email);
+    setUserAccountType(account.accountType);
+    if (account.businessId) setMyBusinessId(account.businessId);
+    setIsUserAuthenticated(true);
+    try {
+      sessionStorage.setItem('tousapp-user-session', 'active');
+    } catch {
+      // ignore
+    }
+    notify(`¡Hola de nuevo, ${account.name.split(' ')[0]}!`);
+  };
+
+  const handleUserRegister = (payload: RegisterSubmitPayload) => {
+    let createdBusinessId: string | undefined;
+
+    if (payload.accountType === 'Comercio' && payload.businessData) {
+      const bd = payload.businessData;
+      const newBizId = `biz-${Date.now()}`;
+      createdBusinessId = newBizId;
+
+      const coverByRubro: Record<string, string> = {
+        Cafetería: IMAGES.cafe,
+        Indumentaria: IMAGES.ropa,
+        Barbería: IMAGES.barberia,
+        Panadería: IMAGES.panaderia,
+        Plomería: IMAGES.plomero,
+        Pintura: IMAGES.pintor,
+        'Deco y bazar': IMAGES.ceramica,
+        Servicios: IMAGES.plomero,
+      };
+
+      const branchLabel = bd.branchName || `Sucursal ${bd.neighborhood}`;
+      const newBranch = {
+        id: `br-${Date.now()}`,
+        name: branchLabel,
+        address: `${bd.neighborhood}, ${bd.city}`,
+        neighborhood: bd.neighborhood,
+        city: bd.city,
+        distanceKm: 1.2,
+        hours: 'Lun a Sáb · 09:00 a 19:00',
+      };
+
+      const newBusiness: Business = {
+        id: newBizId,
+        slug: bd.slug,
+        name: bd.isNewBranch ? `${bd.businessName} · ${branchLabel}` : bd.businessName,
+        rubro: bd.rubro,
+        tagline: bd.isNewBranch
+          ? `Nueva sucursal en ${bd.neighborhood}`
+          : `${bd.rubro} local en ${bd.neighborhood}`,
+        description: bd.isNewBranch
+          ? `Sucursal ${branchLabel} de ${bd.businessName}, con enlace propio tousapp.ar/${bd.slug}.`
+          : `Comercio registrado por ${payload.name}. Configurá tus productos, servicios y alias desde Ajustes.`,
+        city: bd.city,
+        neighborhood: bd.neighborhood,
+        distanceKm: 1.2,
+        verified: false,
+        featured: false,
+        rating: 5.0,
+        reviewCount: 0,
+        responseTimeLabel: '~5 min',
+        deliveredCount: 0,
+        memberSince: '2026',
+        openToday: true,
+        coverImage: coverByRubro[bd.rubro] || IMAGES.cafe,
+        autoReplyMode: 'device',
+        offersBookings: true,
+        branches: [newBranch],
+        products: [],
+        services: [],
+        paymentMethods: [
+          {
+            id: `pm-${Date.now()}`,
+            entity: 'Mercado Pago',
+            holder: payload.name,
+            alias: `${bd.slug.replace(/-/g, '.')}.mp`,
+            cvuOrCbu: '0000003100000000000000',
+            depositAmount: 5000,
+            qrLabel: `QR ${bd.businessName}`,
+            updatedAt: '2026-12-28',
+          },
+        ],
+        bookingSlots: [],
+        reviews: [],
+      };
+
+      setBusinesses((prev) => {
+        const updated = bd.isNewBranch && bd.parentBusinessId
+          ? prev.map((b) =>
+              b.id === bd.parentBusinessId
+                ? { ...b, branches: [...b.branches, newBranch] }
+                : b,
+            )
+          : prev;
+        return [newBusiness, ...updated];
+      });
+      setBusinessPlans((prev) => ({ ...prev, [newBizId]: 'inicial' }));
+      setMyBusinessId(newBizId);
+    }
+
+    const newAccount: RegisteredUserAccount = {
+      id: `usr-${Date.now()}`,
+      name: payload.name,
+      phone: payload.phone,
+      email: payload.email,
+      accountType: payload.accountType,
+      businessId: createdBusinessId,
+    };
+
+    setRegisteredUsers((prev) => [newAccount, ...prev]);
+    setUserName(newAccount.name);
+    setUserPhone(newAccount.phone);
+    setUserEmail(newAccount.email);
+    setUserAccountType(newAccount.accountType);
+    setIsUserAuthenticated(true);
+    try {
+      sessionStorage.setItem('tousapp-user-session', 'active');
+    } catch {
+      // ignore
+    }
+    notify(
+      payload.businessData
+        ? `Cuenta creada con enlace único tousapp.ar/${payload.businessData.slug}.`
+        : `¡Bienvenido/a a tousapp, ${payload.name.split(' ')[0]}!`,
+    );
+  };
+
+  const handleUserSignOut = () => {
+    setIsUserAuthenticated(false);
+    try {
+      sessionStorage.removeItem('tousapp-user-session');
+    } catch {
+      // ignore
+    }
+    notify('Sesión cerrada.');
+  };
+
   if (isAdminRoute) {
     if (!adminAuthenticated) {
       return (
@@ -1465,6 +1631,7 @@ export default function App() {
           onClearAliasAlert={handleClearAliasAlert}
           onOpenBusinessInApp={(businessId) => {
             exitExternalAdmin();
+            setIsUserAuthenticated(true);
             setActiveTab('buscar');
             setOpenBusinessId(businessId);
           }}
@@ -1479,6 +1646,30 @@ export default function App() {
             role="status"
             aria-live="polite"
             className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold shadow-lg whitespace-nowrap max-w-[90vw] truncate animate-sheet-up"
+          >
+            {toast}
+          </div>
+        )}
+      </>
+    );
+  }
+
+  if (!isUserAuthenticated) {
+    return (
+      <>
+        <AuthScreen
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((v) => !v)}
+          businesses={businesses}
+          registeredUsers={registeredUsers}
+          onLoginSuccess={handleUserLogin}
+          onRegisterSuccess={handleUserRegister}
+        />
+        {toast && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-2xl bg-[#141320] dark:bg-white text-white dark:text-[#141320] text-xs font-semibold shadow-lg whitespace-nowrap max-w-[90vw] truncate animate-sheet-up"
           >
             {toast}
           </div>
@@ -1645,6 +1836,7 @@ export default function App() {
               userName={userName}
               userAccountType={userAccountType}
               userPhone={userPhone}
+              userEmail={userEmail}
               myBusiness={myBusiness}
               securityNotices={securityNotices}
               onOpenAuth={() => setAuthOpen(true)}
@@ -1736,6 +1928,7 @@ export default function App() {
                     : 'Ahorro de datos activado (catálogo liviano).',
                 );
               }}
+              onSignOut={handleUserSignOut}
             />
           )}
         </main>
